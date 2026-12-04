@@ -6,6 +6,10 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+log = get_logger(__name__)
 
 RubricCall = Callable[[str, dict[str, Any], str, int], str]
 
@@ -20,27 +24,27 @@ def run_rubric_evaluator(state: dict[str, Any], llm_caller: RubricCall | None = 
     Returns:
         Partial state update dict.
     """
-    print("\n[Node: Rubric Evaluator]")
+    log.info(kv("rubric.start"))
 
     storage_mode = (state.get("storage_mode") or "db")
     if isinstance(storage_mode, str):
         mode = storage_mode.strip().lower()
     else:
         mode = "db"
-    soa_dir = Path("db_outputs/soa") if mode not in {"legacy", "hybrid", "files", "artifact", "artifacts"} else Path("artifacts/soa")
-    alt_soa_dir = Path("artifacts/soa") if soa_dir != Path("artifacts/soa") else Path("db_outputs/soa")
+    soa_dir = Path("artifacts/soa") if mode in {"legacy", "hybrid", "files", "artifact", "artifacts"} else Path("output")
+    alt_soa_dir = Path("output") if soa_dir != Path("output") else Path("artifacts/soa")
 
-    draft_path = soa_dir / "state_of_the_art.md"
+    draft_path = soa_dir / "survey.md"
     if not draft_path.exists():
-        draft_path = alt_soa_dir / "state_of_the_art.md"
+        draft_path = alt_soa_dir / "survey.md"
     if not draft_path.exists():
-        draft_path = soa_dir / "state_of_the_art.tex"
+        draft_path = soa_dir / "survey.tex"
     if not draft_path.exists():
-        draft_path = alt_soa_dir / "state_of_the_art.tex"
+        draft_path = alt_soa_dir / "survey.tex"
     if not draft_path.exists():
         fallback = state.get("soa_draft") or ""
         if not fallback:
-            print("  ERROR: No SoA draft available for rubric evaluation")
+            log.error(kv("rubric.no_draft"))
             return {
                 "rubric_scores": {},
                 "rubric_failing": [],
@@ -117,8 +121,8 @@ def run_rubric_evaluator(state: dict[str, Any], llm_caller: RubricCall | None = 
         with open(output_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
 
-        print(f"  ✓ Rubric scored ({len(scores)} dimensions)")
-        print(f"  → Failing dimensions (<70): {', '.join(failing) if failing else 'None'}")
+        log.info(kv("rubric.scored", dimensions=len(scores)))
+        log.info(kv("rubric.failing", dimensions=failing, threshold=threshold))
 
         return {
             "rubric_scores": scores,
@@ -128,7 +132,13 @@ def run_rubric_evaluator(state: dict[str, Any], llm_caller: RubricCall | None = 
         }
 
     except Exception as e:
-        print(f"  ERROR: {e}")
+        log.error(
+            kv(
+                "rubric.failed",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         return {
             "rubric_scores": {},
             "rubric_failing": [],

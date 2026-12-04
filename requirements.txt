@@ -1,5 +1,5 @@
-# Core dependencies for SOA-CLI multi-agent system
-# Python 3.8+
+# Core dependencies for SurGen multi-agent system
+# Python 3.10+
 
 # Vector database and embeddings
 faiss-cpu>=1.9.0
@@ -26,6 +26,9 @@ pydantic>=2.7.0
 
 # Environment variables
 python-dotenv>=1.0.0
+
+# HTTP client for LLM APIs and paper search
+requests>=2.31.0
 
 # Utility
 pathlib

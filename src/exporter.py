@@ -1,5 +1,5 @@
 """
-Multi-format exporter for State of the Art documents.
+Multi-format exporter for survey documents.
 
 Supports LaTeX, Markdown, and Word (docx) output formats.
 """
@@ -7,6 +7,11 @@ Supports LaTeX, Markdown, and Word (docx) output formats.
 import re
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING, Any
+
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+log = get_logger(__name__)
 
 if TYPE_CHECKING:
     from docx import Document as DocxDocument
@@ -23,7 +28,7 @@ except ImportError:
 
 class SOAExporter:
     """
-    Export State of the Art documents to multiple formats.
+    Export survey documents to multiple formats.
     
     Supports:
     - LaTeX (.tex)
@@ -53,7 +58,7 @@ class SOAExporter:
         with open(output_file, 'w', encoding='utf-8') as f:
             f.write(content)
         
-        print(f"  ✓ LaTeX exported: {output_file}")
+        log.info(kv("export.latex", path=str(output_file)))
         return str(output_file)
     
     def to_markdown(self, content: str, output_path: str) -> str:
@@ -76,7 +81,7 @@ class SOAExporter:
         with open(output_file, 'w', encoding='utf-8') as f:
             f.write(markdown)
         
-        print(f"  ✓ Markdown exported: {output_file}")
+        log.info(kv("export.markdown", path=str(output_file)))
         return str(output_file)
     
     def to_docx(self, content: str, output_path: str) -> str:
@@ -111,7 +116,7 @@ class SOAExporter:
         # Save document
         doc.save(str(output_file))
         
-        print(f"  ✓ Word document exported: {output_file}")
+        log.info(kv("export.docx", path=str(output_file)))
         return str(output_file)
     
     def _latex_to_markdown(self, latex_content: str) -> str:
@@ -310,7 +315,7 @@ class SOAExporter:
 
 
 def export_all_formats(content: str, output_dir: str = "artifacts/soa", 
-                       basename: str = "state_of_the_art_final") -> dict:
+                       basename: str = "survey_final") -> dict:
     """
     Export to all formats (LaTeX, Markdown, Word).
     
@@ -334,7 +339,13 @@ def export_all_formats(content: str, output_dir: str = "artifacts/soa",
         exporter.to_latex(content, str(latex_file))
         results['latex'] = str(latex_file)
     except Exception as e:
-        print(f"  ✗ LaTeX export failed: {e}")
+        log.error(
+            kv(
+                "export.latex_failed",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         results['latex'] = None
     
     # Markdown
@@ -343,7 +354,13 @@ def export_all_formats(content: str, output_dir: str = "artifacts/soa",
         exporter.to_markdown(content, str(md_file))
         results['markdown'] = str(md_file)
     except Exception as e:
-        print(f"  ✗ Markdown export failed: {e}")
+        log.error(
+            kv(
+                "export.markdown_failed",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         results['markdown'] = None
     
     # Word
@@ -352,7 +369,13 @@ def export_all_formats(content: str, output_dir: str = "artifacts/soa",
         exporter.to_docx(content, str(docx_file))
         results['docx'] = str(docx_file)
     except Exception as e:
-        print(f"  ✗ Word export failed: {e}")
+        log.error(
+            kv(
+                "export.docx_failed",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         results['docx'] = None
     
     return results

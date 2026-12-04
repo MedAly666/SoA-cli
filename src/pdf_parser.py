@@ -12,12 +12,22 @@ The output is a JSON structure that maintains document organization
 and enables context-aware processing by downstream agents.
 """
 
-import fitz  # PyMuPDF
 import json
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 import re
 import os
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+try:
+    # PyMuPDF >= 1.24 exposes the "pymupdf" name; "fitz" is deprecated and
+    # emits a FutureWarning on import.
+    import pymupdf as fitz
+except ImportError:  # pragma: no cover - older PyMuPDF
+    import fitz  # type: ignore[no-redef]
+
+log = get_logger('__name__')
 
 
 def parse_semantic_pdf(pdf_path: str, extract_images: bool = True, max_chars: Optional[int] = None) -> dict:
@@ -43,27 +53,37 @@ def parse_semantic_pdf(pdf_path: str, extract_images: bool = True, max_chars: Op
     
     doc = fitz.open(pdf_path)
     filename = Path(pdf_path).name
-    
-    print(f"  [Semantic Parser] Analyzing {filename}...")
-    
+
+    log.info(kv("pdf.parsing", filename=filename, stage="semantic_analyzing"))
+
     # Step 1: Extract metadata
     metadata = extract_metadata(doc, filename)
-    print(f"    ✓ Metadata: {metadata['total_pages']} pages")
-    
+    log.debug(kv("pdf.metadata", filename=filename, pages=metadata["total_pages"]))
+
     # Step 2: Extract sections (with text content)
     sections = extract_sections_with_text(doc)
-    print(f"    ✓ Sections: {len(sections)} detected")
-    
+    log.debug(kv("pdf.sections", filename=filename, count=len(sections), detected=len(sections)))
+
     # Step 3: Extract figures with captions
     figures = extract_figures_with_captions(doc, extract_images=extract_images)
     if len(figures) == 0:
-        print(f"    ℹ️  Note: No raster images found (figures may be vector graphics)")
+        log.debug(
+            kv(
+                "pdf.figures",
+                filename=filename,
+                count=0,
+                extracted=0,
+                note="No raster images found (figures may be vector graphics)",
+            )
+        )
     else:
-        print(f"    ✓ Figures: {len(figures)} extracted")
-    
+        log.debug(
+            kv("pdf.figures", filename=filename, count=len(figures), extracted=len(figures))
+        )
+
     # Step 4: Extract tables
     tables = extract_tables_from_pdf(pdf_path)
-    print(f"    ✓ Tables: {len(tables)} extracted")
+    log.debug(kv("pdf.tables", filename=filename, count=len(tables), extracted=len(tables)))
     
     # Step 5: Build semantic structure
     semantic_pdf = build_semantic_structure(
@@ -102,12 +122,25 @@ def extract_sections_with_text(doc) -> List[dict]:
     # Method 1: Use PDF outline/bookmarks (most reliable)
     outline = doc.get_toc()
     if outline:
-        print("      Using PDF outline for sections")
+        log.debug(
+            kv(
+                "pdf.section_method",
+                method="outline",
+                entries=len(outline),
+                note="Using PDF outline for sections",
+            )
+        )
         sections = extract_from_outline(doc, outline)
-    
+
     # Method 2: Heuristic - detect headings by font size
     if not sections or len(sections) < 3:
-        print("      Using heuristic section detection")
+        log.debug(
+            kv(
+                "pdf.section_method",
+                method="heuristic",
+                note="Using heuristic section detection",
+            )
+        )
         sections = detect_sections_by_font(doc)
     
     return sections
@@ -364,11 +397,23 @@ def extract_tables_from_pdf(pdf_path: str) -> List[dict]:
                     })
     
     except ImportError:
-        print("      ⚠️  pdfplumber not installed - table extraction limited")
-        print("         Install with: pip install pdfplumber")
-    
+        log.warning(
+            kv(
+                "pdf.tables_degraded",
+                reason="pdfplumber_missing",
+                warning="pdfplumber not installed - table extraction limited",
+                hint="Install with: pip install pdfplumber",
+            )
+        )
+
     except Exception as e:
-        print(f"      ⚠️  Table extraction error: {e}")
+        log.error(
+            kv(
+                "pdf.table_extraction_error",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
     
     return tables
 
@@ -449,6 +494,42 @@ def build_semantic_structure(
     semantic['total_chars'] = total_chars
     
     return semantic
+
+
+def extract_literature_section(semantic_pdf: dict) -> dict:
+    """Extract literature review sections with context.
+    
+    Returns:
+        Dictionary with literature review content and metadata
+    """
+    lit_keywords = [
+        'related work', 'literature review', 'background', 
+        'prior work', 'previous research', 'state of the art',
+        'related research', 'previous studies'
+    ]
+    
+    lit_sections = []
+    total_chars = 0
+    
+    for section in semantic_pdf.get('sections', []):
+        title_lower = section['title'].lower()
+        if any(kw in title_lower for kw in lit_keywords):
+            for item in section.get('content', []):
+                if item['type'] == 'text':
+                    text = item['value']
+                    lit_sections.append({
+                        'section_title': section['title'],
+                        'text': text,
+                        'page': section.get('start_page', 0)
+                    })
+                    total_chars += len(text)
+    
+    return {
+        'found': len(lit_sections) > 0,
+        'sections': lit_sections,
+        'total_chars': total_chars,
+        'section_count': len(lit_sections)
+    }
 
 
 def semantic_pdf_to_text(semantic_pdf: dict, include_figures: bool = True, include_tables: bool = True) -> str:
@@ -548,32 +629,39 @@ if __name__ == "__main__":
     import sys
     
     if len(sys.argv) < 2:
-        print("Usage: python -m src.pdf_parser <pdf_file>")
+        log.info("Usage: python -m src.pdf_parser <pdf_file>")
         sys.exit(1)
     
     pdf_path = sys.argv[1]
-    print(f"Parsing: {pdf_path}\n")
-    
+    log.info(kv("pdf.parse_start", path=pdf_path, pdf_path=pdf_path))
+
     semantic_pdf = parse_semantic_pdf(pdf_path)
-    
+
     # Print summary
-    print(f"\n{'='*80}")
-    print("SUMMARY")
-    print(f"{'='*80}")
-    print(f"Sections: {len(semantic_pdf['sections'])}")
-    print(f"Figures: {len(semantic_pdf['figures_index'])}")
-    print(f"Tables: {len(semantic_pdf['tables_index'])}")
-    print(f"Total characters: {semantic_pdf['total_chars']:,}")
-    print(f"Truncated: {semantic_pdf['truncated']}")
-    
+    log.info(
+        kv(
+            "pdf.summary",
+            sections=len(semantic_pdf['sections']),
+            figures=len(semantic_pdf['figures_index']),
+            tables=len(semantic_pdf['tables_index']),
+            total_chars=semantic_pdf['total_chars'],
+            total_characters=semantic_pdf['total_chars'],
+            truncated=semantic_pdf['truncated'],
+        )
+    )
+
     # Save to file
     output_path = pdf_path.replace('.pdf', '_semantic.json')
     save_semantic_pdf(semantic_pdf, output_path)
-    print(f"\nSaved to: {output_path}")
-    
+    log.info(kv("pdf.saved", path=output_path, output_path=output_path))
+
     # Print text representation
-    print(f"\n{'='*80}")
-    print("TEXT REPRESENTATION (first 2000 chars)")
-    print(f"{'='*80}")
     text = semantic_pdf_to_text(semantic_pdf)
-    print(text[:2000])
+    log.info(
+        kv(
+            "pdf.text_preview",
+            chars=len(text),
+            representation="text_representation",
+            preview=text[:2000],
+        )
+    )

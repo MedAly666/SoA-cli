@@ -8,19 +8,19 @@ class BlobStore:
     """Optional MinIO/S3 uploader for large binary blobs.
 
     Configure with:
-    - SOA_BLOB_ENDPOINT
-    - SOA_BLOB_ACCESS_KEY
-    - SOA_BLOB_SECRET_KEY
-    - SOA_BLOB_BUCKET
-    - SOA_BLOB_SECURE=true|false
+    - SURGEN_BLOB_ENDPOINT
+    - SURGEN_BLOB_ACCESS_KEY
+    - SURGEN_BLOB_SECRET_KEY
+    - SURGEN_BLOB_BUCKET
+    - SURGEN_BLOB_SECURE=true|false
     """
 
     def __init__(self) -> None:
-        self.endpoint = os.getenv("SOA_BLOB_ENDPOINT", "")
-        self.access_key = os.getenv("SOA_BLOB_ACCESS_KEY", "")
-        self.secret_key = os.getenv("SOA_BLOB_SECRET_KEY", "")
-        self.bucket = os.getenv("SOA_BLOB_BUCKET", "soa-cli")
-        self.secure = os.getenv("SOA_BLOB_SECURE", "false").lower() == "true"
+        self.endpoint = os.getenv("SURGEN_BLOB_ENDPOINT", "")
+        self.access_key = os.getenv("SURGEN_BLOB_ACCESS_KEY", "")
+        self.secret_key = os.getenv("SURGEN_BLOB_SECRET_KEY", "")
+        self.bucket = os.getenv("SURGEN_BLOB_BUCKET", "surgen")
+        self.secure = os.getenv("SURGEN_BLOB_SECURE", "false").lower() == "true"
         self.enabled = bool(self.endpoint and self.access_key and self.secret_key)
 
     def upload(self, local_path: Path, object_name: str) -> str:

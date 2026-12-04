@@ -3,37 +3,49 @@
 ## Run Pipeline
 
 ```bash
-python soa_cli.py --papers papers --max-repair 3 --format markdown
+python surgen.py --papers papers --max-repair 3 --format markdown
 ```
 
 ## Clean Legacy Artifacts
 
 ```bash
-python soa_cli.py --clean
+python surgen.py --clean
 ```
 
 ## Force Cluster Count
 
 ```bash
-python soa_cli.py --clusters 6 --format markdown
+python surgen.py --clusters 6 --format markdown
 ```
 
 ## Common Environment Setup
 
 ```bash
-export LLM_PROVIDER=qwen
+export LLM_API_STYLE=openai
+export LLM_API_BASE=https://openrouter.ai/api/v1
+export LLM_API_KEY=your-key
+export LLM_MODEL=openai/gpt-4o-mini
 export LLM_TIMEOUT=180
 export MAX_WORKERS=10
 ```
 
-Optional DB persistence:
+Local Ollama example:
 
 ```bash
-export SOA_DB_DSN='postgresql://user:pass@host:5432/dbname'
-export SOA_STORAGE_MODE=db
+export LLM_API_STYLE=openai
+export LLM_API_BASE=http://localhost:11434/v1
+export LLM_API_ALLOW_NO_KEY=true
+export LLM_MODEL=llama3.1:8b
+```
+
+DB configuration (required):
+
+```bash
+export SURGEN_DB_DSN='postgresql://user:pass@host:5432/dbname'
+export SURGEN_DB_AUTO_INIT=true
 ```
 
 ## Outputs
 
-- `db_outputs/soa/state_of_the_art.md`
-- `STATE_OF_THE_ART.md`
+- `output/survey.md` — the single final deliverable
+- `logs/run_summary.json` — diagnostics (timings, errors, LLM stats)

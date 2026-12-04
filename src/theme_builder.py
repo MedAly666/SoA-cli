@@ -8,12 +8,17 @@ to focus only on globally relevant information.
 """
 
 import json
-import subprocess
+import os
 from pathlib import Path
 import sys
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+log = get_logger('__name__')
 
 
-THEME_CONTRACT_FILE = "THEMATIC_CONTRACT.json"
+THEME_CONTRACT_FILE = "thematic_contract.json"
+LEGACY_THEME_CONTRACT_FILE = "THEMATIC_CONTRACT.json"
 THEME_INPUT_REQUIRED_FIELDS = [
     "title",
     "research_goals",
@@ -42,22 +47,52 @@ def _validate_theme_input(data: dict) -> None:
             raise ValueError(f"theme_input.{list_field} must contain non-empty strings")
 
 
+def _looks_like_template_theme_input(data: dict) -> bool:
+    """Return True when theme_input appears to be untouched template content."""
+    if not isinstance(data, dict):
+        return False
+    title = str(data.get("title", "")).strip().lower()
+    goals = [str(x).strip().lower() for x in data.get("research_goals", []) if isinstance(x, str)]
+    constraints = [str(x).strip().lower() for x in data.get("specific_constraints", []) if isinstance(x, str)]
+    excludes = [str(x).strip().lower() for x in data.get("what_to_exclude", []) if isinstance(x, str)]
+
+    template_markers = [
+        "goal 1 (e.g.,",
+        "goal 2 (e.g.,",
+        "goal 3 (e.g.,",
+        "goal 4 (e.g.,",
+        "must focus on operational decisions, not clinical outcomes",
+        "hospital staffing",
+        "triage policy design",
+    ]
+
+    haystack = "\n".join(goals + constraints + excludes)
+    marker_hits = sum(1 for marker in template_markers if marker in haystack)
+    return (
+        title in {"", "your thesis/paper title here"}
+        or marker_hits >= 3
+    )
+
+
 def _prompt_user_theme_description() -> str:
     """Prompt user for a short natural language theme description."""
-    print("\n[Theme Setup] theme_input.json not found.")
-    print("Please enter a short description of your research theme.")
-    print("Example: 'Analyze multimodal impact of ASR/OCR transcription errors on downstream NLP tasks.'")
+    log.info(kv("theme.input_missing", path="theme_input.json"))
+    log.info("Please enter a short description of your research theme.")
+    log.info("Example: 'Analyze multimodal impact of ASR/OCR transcription errors on downstream NLP tasks.'")
 
     while True:
         description = input("\nTheme description: ").strip()
         if len(description) >= 10:
             return description
-        print("[!] Description is too short. Please provide a bit more detail.")
+        log.warning(kv('theme.description_too_short', minimum_length=10))
 
 
 def _generate_theme_input_from_description(description: str, output_file: str, model=None) -> dict:
     """Generate theme_input.json from natural language description using LLM."""
-    from src.llm_client import LLMClient
+    try:
+        from src.llm_client import LLMClient
+    except ModuleNotFoundError:
+        from llm_client import LLMClient
     from pathlib import Path
 
     # Load system prompt from file
@@ -70,7 +105,7 @@ def _generate_theme_input_from_description(description: str, output_file: str, m
 
 Generate theme_input.json now."""
 
-    client = LLMClient(model=model, timeout=120)
+    client = LLMClient(model=model, timeout=int(os.getenv('LLM_TIMEOUT', '120')))
     output_text = client.call(system_prompt, user_prompt)
 
     if output_text.startswith("__LLM_FAILURE__:"):
@@ -81,13 +116,25 @@ Generate theme_input.json now."""
     if json_start >= 0 and json_end > json_start:
         output_text = output_text[json_start:json_end]
 
-    generated = json.loads(output_text)
+    if not output_text.strip():
+        raise RuntimeError(
+            "LLM returned empty output while generating theme_input.json. "
+            "Check LLM API configuration (LLM_API_STYLE / LLM_API_BASE / LLM_API_KEY / LLM_MODEL)."
+        )
+
+    try:
+        generated = json.loads(output_text)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(
+            "LLM returned non-JSON output while generating theme_input.json. "
+            f"Raw head: {output_text[:200]!r}"
+        ) from e
     _validate_theme_input(generated)
 
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(generated, f, indent=2)
 
-    print(f"[✓] Generated {output_file} from your description")
+    log.info(kv("theme.input_generated", path=output_file))
     return generated
 
 
@@ -98,6 +145,25 @@ def ensure_theme_input(user_input_file: str = "theme_input.json", model=None) ->
     if input_path.exists():
         with open(input_path, 'r', encoding='utf-8') as f:
             user_input = json.load(f)
+
+        # If a default template exists, auto-regenerate from a natural-language
+        # description instead of silently using placeholder content.
+        if _looks_like_template_theme_input(user_input):
+            log.warning(
+                kv(
+                    "theme.input_is_placeholder",
+                    path=user_input_file,
+                )
+            )
+            if sys.stdin.isatty():
+                description = _prompt_user_theme_description()
+                return _generate_theme_input_from_description(description, user_input_file, model=model)
+            raise RuntimeError(
+                f"{user_input_file} contains template placeholders. "
+                "Replace it with your real scope JSON (title/research_goals/constraints/exclusions) "
+                "or run interactively to auto-generate from a description."
+            )
+
         _validate_theme_input(user_input)
         return user_input
 
@@ -113,8 +179,15 @@ def ensure_theme_input(user_input_file: str = "theme_input.json", model=None) ->
     try:
         return _generate_theme_input_from_description(description, user_input_file, model=model)
     except Exception as e:
-        print(f"[!] Could not auto-generate {user_input_file}: {e}")
-        print("[+] Creating editable template as fallback...")
+        log.warning(
+            kv(
+                "theme.input_generation_failed",
+                path=user_input_file,
+                error_type=type(e).__name__,
+                error=str(e),
+                fallback="editable_template",
+            )
+        )
         create_theme_input_template(user_input_file)
         raise RuntimeError(
             f"Auto-generation failed. Template created at {user_input_file}; "
@@ -136,15 +209,12 @@ def build_thematic_contract(user_input_file="theme_input.json", model=None):
     Returns:
         Dictionary containing the thematic contract
     """
-    print("\n" + "="*60)
-    print("STAGE 0: BUILDING THEMATIC CONTRACT")
-    print("="*60)
+    log.info(kv("theme.contract_stage", stage="build_thematic_contract"))
     
     # Ensure user input exists (interactive generation if missing)
     user_input = ensure_theme_input(user_input_file, model=model)
     
-    print(f"[+] Loaded research scope definition")
-    print(f"    Title: {user_input.get('title', 'Not specified')}")
+    log.info(kv("theme.scope_loaded", title=user_input.get("title", "Not specified")))
     
     # Load system prompt
     system_prompt_path = Path("prompts/theme_builder.system.txt")
@@ -170,12 +240,15 @@ Generate a thematic contract based on the above input. Return ONLY valid JSON wi
     output_file = THEME_CONTRACT_FILE
     
     try:
-        from src.llm_client import LLMClient
+        try:
+            from src.llm_client import LLMClient
+        except ModuleNotFoundError:
+            from llm_client import LLMClient
         
-        print(f"[+] Generating thematic contract...")
+        log.info(kv("theme.contract_generating"))
         
         # Call LLM via unified client
-        client = LLMClient(model=model, timeout=120)
+        client = LLMClient(model=model, timeout=int(os.getenv('LLM_TIMEOUT', '120')))
         output_text = client.call(system_prompt, user_input_json + "\n\nGenerate a thematic contract based on the above input. Return ONLY valid JSON with no markdown formatting.")
         
         # Check for LLM failure
@@ -204,24 +277,41 @@ Generate a thematic contract based on the above input. Return ONLY valid JSON wi
             if field not in contract:
                 raise ValueError(f"Theme contract missing required field: {field}")
         
-        # Save final contract
+        # Save final contract (new canonical name)
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(contract, f, indent=2)
+
+        # Backward compatibility for older scripts/tools that still expect
+        # THEMATIC_CONTRACT.json.
+        with open(LEGACY_THEME_CONTRACT_FILE, 'w', encoding='utf-8') as f:
+            json.dump(contract, f, indent=2)
         
-        print(f"[✓] Thematic contract created: {output_file}")
-        print(f"\n[Theme] {contract['global_theme']}")
-        print(f"[In Scope] {len(contract['in_scope'])} items")
-        print(f"[Out of Scope] {len(contract['out_of_scope'])} items")
-        print(f"[Core Questions] {len(contract['core_questions'])}")
+        log.info(kv("theme.contract_created", path=output_file))
+        log.info(kv("theme.contract_summary", theme=contract["global_theme"]))
+        log.info(kv("theme.scope_counts", in_scope=len(contract["in_scope"]),
+                   out_of_scope=len(contract["out_of_scope"]),
+                   core_questions=len(contract["core_questions"])))
         
         return contract
         
     except json.JSONDecodeError as e:
-        print(f"[!] Failed to parse JSON from Qwen output: {e}")
-        print(f"[!] Raw output: {output_text[:500]}")
+        log.warning(
+            kv(
+                "theme.contract_invalid_json",
+                error_type=type(e).__name__,
+                error=str(e),
+                raw_output=output_text[:500],
+            )
+        )
         raise
     except Exception as e:
-        print(f"[!] Error building thematic contract: {e}")
+        log.error(
+            kv(
+                "theme.contract_failed",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         raise
 
 
@@ -232,10 +322,14 @@ def load_thematic_contract(contract_file=THEME_CONTRACT_FILE):
     Returns:
         Dictionary containing the thematic contract
     """
-    if not Path(contract_file).exists():
+    path = Path(contract_file)
+    legacy_path = Path(LEGACY_THEME_CONTRACT_FILE)
+    if not path.exists() and legacy_path.exists():
+        path = legacy_path
+    if not path.exists():
         raise RuntimeError(f"Thematic contract not found: {contract_file}")
     
-    with open(contract_file, 'r', encoding='utf-8') as f:
+    with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
 
 
@@ -267,7 +361,7 @@ def create_theme_input_template(output_file="theme_input.json"):
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(template, f, indent=2)
     
-    print(f"[✓] Template created: {output_file}")
+    log.info(kv("theme.template_created", path=output_file))
 
 
 def detect_theme_violation(text, contract):
@@ -390,34 +484,30 @@ def print_theme_summary(contract):
     """
     Print a human-readable summary of the thematic contract.
     """
-    print("\n" + "="*60)
-    print("THEMATIC CONTRACT SUMMARY")
-    print("="*60)
+    log.info(kv("theme.summary_start"))
     
-    print(f"\n[Global Theme]")
-    print(f"  {contract['global_theme']}")
+    log.info(kv("theme.global_theme", value=contract["global_theme"]))
     
-    print(f"\n[Core Questions] ({len(contract['core_questions'])})")
-    for i, q in enumerate(contract['core_questions'], 1):
-        print(f"  {i}. {q}")
+    log.info(kv("theme.core_questions", count=len(contract["core_questions"])))
+    for i, q in enumerate(contract["core_questions"], 1):
+        log.info(kv("theme.core_question", index=i, question=q))
     
-    print(f"\n[In Scope] ({len(contract['in_scope'])})")
-    for item in contract['in_scope']:
-        print(f"  ✓ {item}")
+    log.info(kv("theme.in_scope", count=len(contract["in_scope"])))
+    for item in contract["in_scope"]:
+        log.info(kv("theme.in_scope_item", item=item))
     
-    print(f"\n[Out of Scope] ({len(contract['out_of_scope'])})")
-    for item in contract['out_of_scope']:
-        print(f"  ✗ {item}")
+    log.info(kv("theme.out_of_scope", count=len(contract["out_of_scope"])))
+    for item in contract["out_of_scope"]:
+        log.info(kv("theme.out_of_scope_item", item=item))
     
-    print(f"\n[Preferred Methods]")
-    for method in contract['preferred_methods']:
-        print(f"  • {method}")
+    log.info(kv("theme.preferred_methods", count=len(contract["preferred_methods"])))
+    for method in contract["preferred_methods"]:
+        log.info(kv("theme.preferred_method", method=method))
     
-    print(f"\n[Evaluation Focus]")
-    for metric in contract['evaluation_focus']:
-        print(f"  • {metric}")
+    log.info(kv("theme.evaluation_focus", count=len(contract["evaluation_focus"])))
+    for metric in contract["evaluation_focus"]:
+        log.info(kv("theme.evaluation_metric", metric=metric))
     
-    print("="*60 + "\n")
 
 
 if __name__ == "__main__":
@@ -433,12 +523,12 @@ if __name__ == "__main__":
             contract = load_thematic_contract()
             print_theme_summary(contract)
         else:
-            print("Usage:")
-            print("  python theme_builder.py template  - Create input template")
-            print("  python theme_builder.py build     - Build thematic contract")
-            print("  python theme_builder.py show      - Show existing contract")
+            log.info("Usage:")
+            log.info("python theme_builder.py template  - Create input template")
+            log.info("python theme_builder.py build     - Build thematic contract")
+            log.info("python theme_builder.py show      - Show existing contract")
     else:
-        print("Creating theme input template...")
+        log.info("Creating theme input template...")
         create_theme_input_template()
-        print("\nEdit theme_input.json, then run:")
-        print("  python theme_builder.py build")
+        log.info("\nEdit theme_input.json, then run:")
+        log.info("python theme_builder.py build")

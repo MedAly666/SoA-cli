@@ -15,13 +15,15 @@ State schema: `src/graph/state.py`
 7. `cluster`
 8. `interpret_clusters`
 9. `synthesis`
-10. `writer`
-11. `reflector`
-12. `rubric_evaluator`
-13. `verifier`
-14. `repair` (loop)
-15. `final_output`
-16. `figures_generator`
+10. `table_generator`
+11. `writer`
+12. `reflector`
+13. `rubric_evaluator`
+14. `reviewer`
+15. `verifier`
+16. `repair` (loop)
+17. `final_output`
+18. `figures_generator`
 
 ## Conditional Routing
 
@@ -40,6 +42,8 @@ State schema: `src/graph/state.py`
 ## Practical Internals
 
 - Reader/extractor/critic run in parallel using `ThreadPoolExecutor` with `MAX_WORKERS`.
-- Writer stores markdown to `db_outputs/soa/state_of_the_art.md`.
-- `figures_generator` is intentionally skipped in markdown-only DB mode.
-- Timing metrics are accumulated in state and optionally persisted to PostgreSQL.
+- Writer stores markdown to `output/survey.md` (the single final deliverable).
+- `table_generator` runs after synthesis and passes comparison tables to the writer.
+- `reviewer` simulates academic peer review after rubric scoring; feedback is fed into the repair loop.
+- `figures_generator` generates Mermaid diagrams and embeds them into the final markdown draft.
+- Timing metrics and intermediate stage payloads are accumulated in state and persisted to PostgreSQL.

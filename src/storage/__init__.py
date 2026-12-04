@@ -1,4 +1,4 @@
-"""Storage backends for SOA-CLI."""
+"""Storage backends for SurGen."""
 
 from .postgres_store import PostgresStore, CitationMapEntry
 

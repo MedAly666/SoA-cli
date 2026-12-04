@@ -14,26 +14,31 @@ import json
 import numpy as np
 from pathlib import Path
 
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+log = get_logger(__name__)
+
 
 MIN_CHECKED_CLAIMS = 5
 
 
 def resolve_tex_path() -> Path:
     """Resolve SoA LaTeX path with fallback and explicit failure."""
-    tex_path = Path("db_outputs/soa/state_of_the_art_final.tex")
+    tex_path = Path("output/soa/survey_final.tex")
     if not tex_path.exists():
-        tex_path = Path("db_outputs/soa/state_of_the_art.tex")
+        tex_path = Path("output/soa/survey.tex")
     if not tex_path.exists():
-        tex_path = Path("artifacts/soa/state_of_the_art_final.tex")
+        tex_path = Path("artifacts/soa/survey_final.tex")
     if not tex_path.exists():
-        tex_path = Path("artifacts/soa/state_of_the_art.tex")
+        tex_path = Path("artifacts/soa/survey.tex")
     if not tex_path.exists():
         # Last-resort fallback when writer output is markdown and conversion failed.
-        md_path = Path("artifacts/soa/state_of_the_art.md")
+        md_path = Path("output/survey.md")
         if md_path.exists():
             return md_path
         raise FileNotFoundError(
-            "No LaTeX output found at artifacts/soa/. "
+            "No LaTeX output found at output/ or artifacts/soa/. "
             "The writer node may have failed. Check state['errors']."
         )
     return tex_path
@@ -123,7 +128,7 @@ def detect_ungrounded_claims(claims, index, meta, embedder):
     """
     violations = []
     
-    print(f"[+] Detector 1: Checking {len(claims)} claims for evidence grounding")
+    log.info(kv("hallucination.detector_start", detector=1, claims=len(claims)))
     
     for c in claims:
         support = retrieve_support(c, index, meta, embedder)
@@ -134,7 +139,7 @@ def detect_ungrounded_claims(claims, index, meta, embedder):
                 "detector": "claim_evidence_grounding"
             })
     
-    print(f"    Found {len(violations)} ungrounded claims")
+    log.info(kv("hallucination.ungrounded_claims", count=len(violations)))
     return violations
 
 
@@ -187,7 +192,7 @@ def detect_bad_citations(claims, extracted_db):
     """
     violations = []
     
-    print(f"[+] Detector 2: Verifying citations")
+    log.info(kv("hallucination.detector_start", detector=2))
     
     for c in claims:
         cited = extract_citations(c)
@@ -199,7 +204,7 @@ def detect_bad_citations(claims, extracted_db):
                 "detector": "citation_verification"
             })
     
-    print(f"    Found {len(violations)} bad citations")
+    log.info(kv("hallucination.bad_citations", count=len(violations)))
     return violations
 
 
@@ -324,7 +329,7 @@ def detect_contradictions(claim, extracted_db, critic_db):
 
 def run_hallucination_checks(soa_text, extracted_db, critic_db=None):
     """
-    Run all hallucination detectors on the State of the Art text.
+    Run all hallucination detectors on the survey text.
     
     Args:
         soa_text: The generated SoA LaTeX text
@@ -334,9 +339,7 @@ def run_hallucination_checks(soa_text, extracted_db, critic_db=None):
     Returns:
         Dictionary with violation report
     """
-    print("\n" + "="*60)
-    print("RUNNING HALLUCINATION DETECTION")
-    print("="*60)
+    log.info(kv("hallucination.detection_start"))
     
     # Load vector database for claim grounding
     try:
@@ -349,15 +352,21 @@ def run_hallucination_checks(soa_text, extracted_db, critic_db=None):
             meta = json.load(f)
         embedder = get_embedder()
     except Exception as e:
-        print(f"[!] Warning: Could not load vector DB: {e}")
+        log.warning(
+            kv(
+                "hallucination.vector_db_unavailable",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
+        )
         index, meta, embedder = None, None, None
     
     # Split text into claims
     claims = split_into_claims(soa_text)
-    print(f"[+] Extracted {len(claims)} claims from SoA")
+    log.info(kv("hallucination.claims_extracted", count=len(claims)))
 
     cited_claim_count, cited_sentences = count_cited_claims(soa_text)
-    print(f"[+] Cited claim candidates: {cited_claim_count}")
+    log.info(kv("hallucination.cited_candidates", count=cited_claim_count))
     
     all_violations = []
     
@@ -366,35 +375,41 @@ def run_hallucination_checks(soa_text, extracted_db, critic_db=None):
         violations_1 = detect_ungrounded_claims(claims, index, meta, embedder)
         all_violations.extend(violations_1)
     else:
-        print("[!] Skipping Detector 1 (vector DB not available)")
+        log.warning(kv("hallucination.detector_skipped", detector=1, reason="vector_db_unavailable"))
     
     # Detector 2: Bad citations
     violations_2 = detect_bad_citations(claims, extracted_db)
     all_violations.extend(violations_2)
     
     # Detector 3: New concepts
-    print(f"[+] Detector 3: Checking for out-of-vocabulary concepts")
+    log.info(kv("hallucination.detector_start", detector=3))
     vocab = build_fact_vocabulary(list(extracted_db.values()))
     new_concepts = detect_new_concepts(soa_text, vocab)
     if new_concepts:
-        print(f"    Found {len(new_concepts)} new concepts: {new_concepts[:10]}")
+        log.info(
+            kv(
+                "hallucination.new_concepts",
+                count=len(new_concepts),
+                sample=new_concepts[:10],
+            )
+        )
         all_violations.append({
             "issue": "new concepts not in corpus",
             "concepts": new_concepts,
             "detector": "fact_coverage"
         })
     else:
-        print(f"    No new concepts found")
+        log.info(kv("hallucination.new_concepts", count=0))
     
     # Detector 4: Contradictions (if critic data available)
     if critic_db:
-        print(f"[+] Detector 4: Checking for contradictions")
+        log.info(kv("hallucination.detector_start", detector=4))
         contradiction_count = 0
         for claim in claims:
             contras = detect_contradictions(claim, extracted_db, critic_db)
             all_violations.extend(contras)
             contradiction_count += len(contras)
-        print(f"    Found {contradiction_count} contradictions")
+        log.info(kv("hallucination.contradictions", count=contradiction_count))
     
     # Generate report
     report = {
@@ -416,17 +431,15 @@ def run_hallucination_checks(soa_text, extracted_db, critic_db=None):
         "details": all_violations
     }
     
-    print("\n" + "="*60)
-    print(f"HALLUCINATION DETECTION RESULTS")
-    print("="*60)
-    print(f"Severity: {report['severity'].upper()}")
-    print(f"Total claims: {report['total_claims']}")
-    print(f"Total violations: {report['total_violations']}")
-    print(f"  - Ungrounded claims: {report['violations']['ungrounded']}")
-    print(f"  - Bad citations: {report['violations']['bad_citations']}")
-    print(f"  - New concepts: {report['violations']['new_concepts']}")
-    print(f"  - Contradictions: {report['violations']['contradictions']}")
-    print("="*60 + "\n")
+    log.info(kv("hallucination.results", **{
+        "severity": report["severity"].upper(),
+        "total_claims": report["total_claims"],
+        "total_violations": report["total_violations"],
+        "ungrounded": report["violations"]["ungrounded"],
+        "bad_citations": report["violations"]["bad_citations"],
+        "new_concepts": report["violations"]["new_concepts"],
+        "contradictions": report["violations"]["contradictions"],
+    }))
     
     return report
 
@@ -435,7 +448,7 @@ if __name__ == "__main__":
     import sys
     
     if len(sys.argv) < 3:
-        print("Usage: python hallucination_detector.py <soa_file> <extracted_folder>")
+        log.info("Usage: python hallucination_detector.py <soa_file> <extracted_folder>")
         sys.exit(1)
     
     # Load SoA text (with graceful fallback when path argument is invalid)
@@ -463,4 +476,4 @@ if __name__ == "__main__":
     with open("artifacts/soa/hallucination_report.json", 'w', encoding='utf-8') as f:
         json.dump(report, f, indent=2)
     
-    print(f"[✓] Report saved to artifacts/soa/hallucination_report.json")
+    log.info(kv("hallucination.report_saved", path="artifacts/soa/hallucination_report.json"))

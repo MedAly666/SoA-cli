@@ -1,16 +1,17 @@
-# SOA-CLI: Automated State-of-the-Art Survey Generator
+# SurGen: Automated Survey Generator
 
-**SOA-CLI** is a production-grade, multi-agent system that automatically generates publication-quality State-of-the-Art surveys from research papers. Built on LangGraph, it orchestrates 16 specialized agents through a fault-tolerant pipeline to produce academically rigorous surveys ready for submission to top-tier venues.
+**SurGen** is a production-grade, multi-agent system that automatically generates publication-quality surveys from research papers. Built on LangGraph, it orchestrates an 18-node pipeline through a fault-tolerant graph to produce academically rigorous surveys ready for submission to top-tier venues.
 
 ## 🎯 What Does It Do?
 
 **Input**: A folder of PDF research papers + your research theme  
-**Output**: A publication-ready State-of-the-Art survey in Markdown format
+**Output**: A publication-ready survey in Markdown format
 
 The system:
 - ✅ Extracts structured facts from papers (methods, results, limitations)
+- ✅ **Dual-Evidence Synthesis**: Separates direct findings from literature review claims
 - ✅ Performs cross-paper synthesis (identifies patterns, contradictions, gaps)
-- ✅ Generates publication-grade prose with proper citations
+- ✅ Generates publication-grade prose with proper citations and attribution
 - ✅ Self-validates and repairs hallucinations automatically
 - ✅ Produces surveys that meet standards of Nature Reviews, ACM Computing Surveys, IEEE TPAMI
 
@@ -18,28 +19,45 @@ The system:
 
 ### Prerequisites
 
-1. **Python 3.8+**
-2. **LLM CLI Tool** - Install one of:
-   - `qwen` (recommended for getting started)
-   - `claude` (Anthropic)
-   - `gemini` (Google)
-   - `gpt` (OpenAI)
-   - `glm` (Zhipu AI)
+1. **Python 3.10+**
+2. **LLM API access** - one of:
+   - Any OpenAI-compatible API (OpenAI, OpenRouter, NVIDIA NIM, Groq, DeepSeek, Together, Mistral, Ollama, LM Studio, vLLM, ...)
+   - Anthropic Messages API
+   - Google Gemini API
+
+   SurGen talks to these over HTTP. No CLI binaries are required.
 
 ### Installation
 
 ```bash
 # Clone repository
 git clone <repository-url>
-cd SOA-CLI
+cd SurGen
 
-# Install dependencies
+# Recommended: isolated virtualenv (reuses any torch already installed)
+./setup.sh
+source activate.sh
+
+# ...or install into the current interpreter
 pip install -r requirements.txt
 
 # Configure environment
 cp .env.example .env
-# Edit .env to set your LLM_PROVIDER and other settings
+# Edit .env and set LLM_API_STYLE, LLM_API_BASE, LLM_API_KEY, LLM_MODEL
 ```
+
+> Slow PyPI? `pip install -i https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt`
+> is usually much faster. The vector stack (`faiss-cpu`, `sentence-transformers`) is
+> optional: without it the pipeline starts fine and falls back to heuristic clustering.
+
+### Choosing a free provider
+
+| Provider | Base URL | Notes |
+|----------|----------|-------|
+| OpenRouter free | `https://openrouter.ai/api/v1` | Model ids end with `:free`; strict daily request cap, fine for smoke tests. Prefer non-reasoning models (`particle-ai/particle-1:free`) for the writer stage |
+| Ollama (local) | `http://localhost:11434/v1` | Free and offline; `LLM_API_ALLOW_NO_KEY=true` |
+| Groq | `https://api.groq.com/openai/v1` | Free tier, high rate limits |
+| Google AI Studio | `https://generativelanguage.googleapis.com/v1beta` | Use `LLM_API_STYLE=gemini`, free tier |
 
 ### Basic Usage
 
@@ -49,10 +67,10 @@ mkdir -p papers
 cp /path/to/your/papers/*.pdf papers/
 
 # 2. Run the pipeline
-python soa_cli.py
+python surgen.py
 
 # 3. Find your survey
-# Output: STATE_OF_THE_ART.md
+# Output: output/survey.md
 ```
 
 That's it! The system will:
@@ -64,6 +82,70 @@ That's it! The system will:
 6. Verify and repair any hallucinations
 7. Output the final markdown document
 
+## 📋 Logging & debugging
+
+SurGen logs through the standard `logging` module with run/node context, automatic secret redaction and a machine-readable summary.
+
+```bash
+# Console: timestamp, level, node, message
+00:12:03.115 INFO  [reader] node.start node=reader
+00:12:41.902 INFO  [reader] llm.response model=particle-ai/particle-1:free http_attempt=1 http_max_attempts=3 seconds=6.2 response_chars=2139
+00:12:41.903 INFO  [reader] paper.processed stage=reader paper_id=1710.08005v5 mode=semantic sections=8 figures=3 tables=2
+
+# Full-detail file log (always DEBUG level)
+logs/surgen-<thread-id>.log
+
+# Machine-readable event stream
+SURGEN_LOG_JSON=true python surgen.py
+logs/surgen-<thread-id>.jsonl
+
+# Capture every LLM prompt and response for inspection
+SURGEN_LOG_PROMPTS=true python surgen.py
+logs/prompts/
+
+# Machine-readable run result (timings, errors by node, LLM stats)
+logs/run_summary.json
+```
+
+Every message is a structured `event key=value ...` pair, so it can be grepped or parsed:
+
+```bash
+# All LLM failures with the model and reason
+grep "llm.failed\|llm.exhausted\|llm.call.failed" logs/surgen-default.log
+
+# Which node was slowest
+jq -r 'select(.message | startswith("node.complete")) | "\(.node)\t\(.message)"' logs/surgen-default.jsonl
+
+# Oversized prompts (the usual cause of provider timeouts)
+grep "llm.call.large_payload\|paper.payload_oversized" logs/surgen-default.log
+
+# Papers served from the PostgreSQL cache
+grep "paper.cache_hit" logs/surgen-default.log
+
+# Model output that had to be repaired before it could be parsed
+grep "llm.json_repaired" logs/surgen-default.log
+
+# Third-party output captured during the embedding model load
+grep "embedding.model_load" logs/surgen-default.log
+```
+
+Two retry layers are named distinctly: `http_attempt` (transport retries inside the API client) and `outer_attempt` (parse-level retries around each prompt call).
+
+At startup SurGen probes the provider with a minimal request. A dead endpoint, wrong model id or exhausted quota is reported in seconds instead of after hours of retries.
+
+Output from third-party libraries (model download progress bars, Hugging Face Hub notices, PyTorch CUDA warnings) is captured and re-emitted as structured records, so the log stays readable and every line is attributable to a node.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SURGEN_LOG_LEVEL` | `INFO` | Console level (`DEBUG`/`INFO`/`WARNING`/`ERROR`) |
+| `SURGEN_LOG_DIR` | `logs` | Log directory |
+| `SURGEN_LOG_FILE` | `logs/surgen-<thread-id>.log` | Explicit log file path |
+| `SURGEN_LOG_JSON` | `false` | Also write a `.jsonl` log |
+| `SURGEN_LOG_PROMPTS` | `false` | Capture LLM prompts/responses to `logs/prompts/` |
+| `SURGEN_LOG_CONSOLE` | `true` | Toggle console output |
+
+See `docs/CONFIGURATION.md` for the full reference and event catalogue.
+
 ## 📖 How to Use This Efficiently
 
 ### 1. Define Your Research Theme
@@ -71,7 +153,7 @@ That's it! The system will:
 **Option A: Interactive (Recommended for First-Time Users)**
 ```bash
 # Just run the pipeline - it will prompt you
-python soa_cli.py
+python surgen.py
 # Enter: "Analyze deep learning methods for image generation quality assessment"
 ```
 
@@ -81,8 +163,8 @@ python soa_cli.py
 python src/theme_builder.py template
 # Edit theme_input.json with your research scope
 python src/theme_builder.py build
-# Review THEMATIC_CONTRACT.json
-python soa_cli.py
+# Review thematic_contract.json
+python surgen.py
 ```
 
 **What is a Thematic Contract?**
@@ -97,18 +179,18 @@ python soa_cli.py
 ```bash
 # Simply drop PDFs into papers/
 cp ~/Downloads/*.pdf papers/
-python soa_cli.py
+python surgen.py
 ```
 
 **Automatic Paper Search (PRISMA Methodology)**
 ```bash
 # Search for papers automatically
-python soa_cli.py --search-papers
+python surgen.py --search-papers
 # Review candidates in paper_candidates.json
 # Edit 'status' field: 'approved' or 'rejected'
-python soa_cli.py --download-papers
+python surgen.py --download-papers
 # Run pipeline
-python soa_cli.py
+python surgen.py
 ```
 
 ### 3. Configure for Your Needs
@@ -117,8 +199,10 @@ Edit `.env` to customize:
 
 ```bash
 # LLM Configuration
-LLM_PROVIDER=qwen          # Your CLI tool
-LLM_MODEL=                 # Leave empty for default
+LLM_API_STYLE=openai       # openai | anthropic | gemini
+LLM_API_BASE=https://openrouter.ai/api/v1
+LLM_API_KEY=your-key
+LLM_MODEL=openai/gpt-4o-mini
 LLM_TIMEOUT=300            # Increase for large surveys
 
 # Pipeline Settings
@@ -131,8 +215,7 @@ USE_SEMANTIC_PDF=true      # Extract figures/tables (recommended)
 INCLUDE_FIGURES_IN_TEXT=true
 INCLUDE_TABLES_IN_TEXT=true
 
-# Citation Style
-CITATION_STYLE=ieee        # ieee, apa, chicago, harvard
+# Citations are canonical Pandoc keys ([@P001]); no style switch is needed.
 ```
 
 ### 4. Advanced Usage
@@ -140,45 +223,45 @@ CITATION_STYLE=ieee        # ieee, apa, chicago, harvard
 **Resume from Checkpoint**
 ```bash
 # If pipeline crashes, resume where it left off
-python soa_cli.py --resume
+python surgen.py --resume
 ```
 
 **Clean Start**
 ```bash
 # Clear all cached artifacts
-python soa_cli.py --clean
+python surgen.py --clean
 ```
 
 **Custom Repair Iterations**
 ```bash
 # Allow more repair attempts for better quality
-python soa_cli.py --max-repair 5
+python surgen.py --max-repair 5
 ```
 
 **Auto-detect Cluster Count**
 ```bash
 # Let the system determine optimal clusters
-python soa_cli.py --clusters auto
+python surgen.py --clusters auto
 ```
 
 ### 5. Understanding Output
 
 **Primary Output**
-- `STATE_OF_THE_ART.md` - Your final survey (Markdown)
-- `db_outputs/soa/state_of_the_art.md` - Same content (canonical location)
+- `output/survey.md` - Your final survey (Markdown). This is the only file the pipeline produces.
 
-**Intermediate Artifacts** (for debugging)
-- `THEMATIC_CONTRACT.json` - Research scope definition
-- `db_outputs/soa/citation_map.json` - Paper ID mappings
-- `db_outputs/soa/rubric_report.json` - Quality scores
-- `db_outputs/soa/hallucination_report.json` - Verification results
-- `logs/` - Detailed execution logs
+**Diagnostics** (not part of the result)
+- `logs/run_summary.json` - timings, error counts and LLM statistics for the run
+- `logs/debug/` - raw model output when a JSON parse exhausts its retries
+- `thematic_contract.json` - Research scope definition
+- PostgreSQL `artifacts` table - stage outputs (`reader`, `extractor`, `critic`, `cluster`, `synthesis`, etc.)
+- PostgreSQL `metrics` table - verification and timing metrics
+- `.checkpoints/<thread-id>.json` - crash-safe pipeline state (not written to `logs/`; the pipeline logs to stdout)
 
 ## 🏗️ How the System Works Internally
 
 ### Architecture Overview
 
-SOA-CLI uses **LangGraph** to orchestrate a 16-node pipeline where each node is a specialized agent:
+SurGen uses **LangGraph** to orchestrate an 18-node pipeline where each node is a specialized agent:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -188,9 +271,11 @@ SOA-CLI uses **LangGraph** to orchestrate a 16-node pipeline where each node is 
 │       ↓              ↓             ↓              ↓          │
 │  vectorize → build_graph → cluster → interpret_clusters     │
 │       ↓              ↓             ↓              ↓          │
-│  synthesis → writer → reflector → rubric_evaluator          │
+│  synthesis → table_generator → writer → reflector           │
 │       ↓              ↓             ↓              ↓          │
-│  verifier → repair (loop) → final_output → figures_gen      │
+│  rubric_evaluator → reviewer → verifier → repair (loop)     │
+│       ↓              ↓             ↓              ↓          │
+│  final_output → figures_generator → END                     │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -200,7 +285,7 @@ SOA-CLI uses **LangGraph** to orchestrate a 16-node pipeline where each node is 
 **Node**: `theme_builder`  
 **Purpose**: Create immutable thematic contract  
 **Input**: `theme_input.json` or interactive prompt  
-**Output**: `THEMATIC_CONTRACT.json`
+**Output**: `thematic_contract.json`
 
 Defines:
 - Global research theme
@@ -250,8 +335,8 @@ Evaluates:
 #### Stage 5: Vectorization
 **Node**: `vectorize`  
 **Purpose**: Create embeddings for clustering  
-**Technology**: FAISS + sentence-transformers  
-**Output**: Vector database
+**Technology**: sentence-transformers (in-memory vectors)  
+**Output**: Embedding payload in state + PostgreSQL artifact
 
 #### Stage 6: Citation Graph Building
 **Node**: `build_graph`  
@@ -354,10 +439,10 @@ Checks:
 **Purpose**: Finalize and persist  
 **Output**: Timing summary, metadata
 
-#### Stage 16: Figures Generation (Skipped in DB Mode)
+#### Stage 16: Figures Generation
 **Node**: `figures_generator`  
-**Purpose**: Generate TikZ figures (LaTeX only)  
-**Status**: Skipped in current markdown-only mode
+**Purpose**: Generate Mermaid diagrams and embed them in final markdown  
+**Status**: Active in markdown mode
 
 ### State Management
 
@@ -370,8 +455,8 @@ Checks:
 
 **Persistence**:
 - **In-memory**: LangGraph state (checkpointed with MemorySaver)
-- **Disk**: Final markdown + intermediate JSON artifacts
-- **PostgreSQL** (optional): Run metadata, artifacts, metrics
+- **Disk**: Final markdown only (`output/survey.md`)
+- **PostgreSQL** (required): Run metadata, stage artifacts, and metrics
 
 ### Fault Tolerance
 
@@ -400,23 +485,31 @@ Checks:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LLM_PROVIDER` | `qwen` | CLI tool: qwen, claude, gemini, gpt, glm |
-| `LLM_MODEL` | (empty) | Specific model or empty for default |
+| `LLM_API_STYLE` | `openai` | Wire format: `openai`, `anthropic`, `gemini` |
+| `LLM_API_BASE` | provider default | API base URL, e.g. `https://openrouter.ai/api/v1` |
+| `LLM_API_KEY` | (empty) | API key; local servers can use `LLM_API_ALLOW_NO_KEY=true` |
+| `LLM_MODEL` | (empty) | Model id understood by your provider |
+| `LLM_TEMPERATURE` | `0.3` | Sampling temperature; set `none` to omit |
+| `LLM_MAX_TOKENS` | `8192` | Max output tokens per call |
 | `LLM_TIMEOUT` | `120` | Timeout in seconds (increase for large tasks) |
-| `LLM_TEMPERATURE` | `0.3` | 0.0-1.0 (lower = more deterministic) |
-| `CITATION_STYLE` | `ieee` | ieee, apa, chicago, harvard |
+| `REVIEWER_LLM_*` | (inherits) | Optional separate API/model for peer review |
+| `CITATION_STYLE` | deprecated | Ignored for in-text citations; canonical Pandoc keys (`[@P001]`) are always used |
 | `MAX_WORKERS` | `10` | Parallel processing threads |
 | `MAX_PDF_CHARS` | `30000` | Max chars per PDF (~15-20 pages) |
-| `CLUSTER_COUNT` | `6` | Number of clusters or 'auto' |
+| `CLUSTER_COUNT` | `auto` | Number of clusters or 'auto' |
 | `USE_SEMANTIC_PDF` | `true` | Extract figures/tables/structure |
 | `EXTRACT_PDF_IMAGES` | `false` | Save figure images |
 | `INCLUDE_FIGURES_IN_TEXT` | `true` | Include figure captions in LLM input |
 | `INCLUDE_TABLES_IN_TEXT` | `true` | Include tables in LLM input |
 
+### Migrating from CLI mode
+
+Older versions shelled out to `qwen`, `claude`, `gemini`, etc. That transport is gone. Remove `LLM_PROVIDER` / `REVIEWER_LLM_PROVIDER` and set `LLM_API_STYLE`, `LLM_API_BASE`, `LLM_API_KEY`, and `LLM_MODEL` instead.
+
 ### Command-Line Options
 
 ```bash
-python soa_cli.py [OPTIONS]
+python surgen.py [OPTIONS]
 
 Options:
   --papers DIR          Papers directory (default: papers)
@@ -459,11 +552,20 @@ Generated surveys meet standards of:
 
 ### Common Issues
 
-**"CLI binary not found"**
+**"LLM_API_KEY is not set" / "HTTP 401"**
 ```bash
-# Install your chosen LLM CLI tool
-# For qwen: follow installation instructions
-# Verify: which qwen
+# Set the key for your provider in .env
+LLM_API_KEY=your-key
+
+# Local Ollama/LM Studio without auth:
+LLM_API_ALLOW_NO_KEY=true
+```
+
+**"HTTP 404" / model not found**
+```bash
+# Check the model id and base URL for your provider.
+# OpenRouter examples use the vendor prefix:
+LLM_MODEL=openai/gpt-4o-mini
 ```
 
 **"Timeout during writer/synthesis"**
@@ -475,15 +577,15 @@ LLM_TIMEOUT=600
 **"Low citation density"**
 ```bash
 # Increase repair iterations
-python soa_cli.py --max-repair 5
+python surgen.py --max-repair 5
 ```
 
 **"Papers not clustering well"**
 ```bash
 # Try auto-detection
-python soa_cli.py --clusters auto
+python surgen.py --clusters auto
 # Or adjust manually
-python soa_cli.py --clusters 8
+python surgen.py --clusters 8
 ```
 
 **"PDF extraction truncated"**
@@ -501,29 +603,24 @@ USE_SEMANTIC_PDF=false
 
 ### Debug Mode
 
-```bash
-# Enable detailed logging
-export DEBUG=true
-python soa_cli.py
-
-# Check logs
-tail -f logs/soa_pipeline_*.log
-```
+The pipeline logs to stdout/stderr; there is no file logger and `DEBUG` is not wired. For debugging, inspect the run summary, the PostgreSQL `artifacts`/`metrics` rows, and `.checkpoints/<thread-id>.json`.
 
 ## 📚 Documentation
 
 - **[User Guide](docs/USAGE.md)**: Detailed usage instructions
+- **[Quick Reference](docs/QUICKREF.md)**: Copy-paste commands
 - **[Configuration Guide](docs/CONFIGURATION.md)**: All settings explained
-- **[Implementation Summary](docs/IMPLEMENTATION_SUMMARY.md)**: Technical architecture
+- **[Implementation Summary](docs/IMPLEMENTATION_SUMMARY.md)**: What is active vs legacy
 - **[LangGraph Guide](docs/LANGGRAPH_GUIDE.md)**: Pipeline orchestration details
-- **[Provider Setup](docs/PROVIDER_SETUP.md)**: LLM CLI installation
+- **[Quality and Grounding](docs/QUALITY_AND_GROUNDING_PIPELINE.md)**: Writer, reflector, rubric, verifier, repair
+- **[Schemas](docs/SCHEMAS.md)**: LangGraph state and PostgreSQL schema
+- **[Database Integration](docs/DATABASE_INTEGRATION.md)**: Tables, queries, and persistence behavior
 - **[Paper Fetcher Guide](docs/PAPER_FETCHER_GUIDE.md)**: Automatic paper search
-- **[Semantic PDF Guide](docs/SEMANTIC_PDF_IMPLEMENTATION.md)**: Enhanced extraction
 
 ## 🤝 Contributing
 
 Contributions welcome! Areas for improvement:
-- Additional LLM providers
+- Additional LLM API adapters
 - Enhanced figure generation
 - Multi-language support
 - Web interface
@@ -537,7 +634,7 @@ Contributions welcome! Areas for improvement:
 
 Built with:
 - **LangGraph**: Pipeline orchestration
-- **FAISS**: Vector similarity search
+- **PostgreSQL**: DB-first artifact and metrics persistence
 - **PyMuPDF**: PDF parsing
 - **sentence-transformers**: Embeddings
 - **scikit-learn**: Clustering
@@ -553,7 +650,7 @@ Built with:
 **Ready to generate your first survey?**
 
 ```bash
-python soa_cli.py
+python surgen.py
 ```
 
 The system will guide you through the process interactively!

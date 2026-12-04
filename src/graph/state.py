@@ -1,4 +1,4 @@
-"""State schema for SOA-CLI LangGraph pipeline."""
+"""State schema for SurGen LangGraph pipeline."""
 
 from typing import TypedDict, Annotated, Optional
 import operator
@@ -34,6 +34,7 @@ class SOAState(TypedDict):
     clusters: Optional[dict]  # LLM-interpreted clusters
     synthesis: Optional[dict]  # Cross-paper synthesis
     synthesis_paper_coverage: float  # Fraction of extracted papers referenced in synthesis text (default 0.0)
+    generated_tables: Optional[dict]  # Generated comparison tables (from table_generator)
     soa_draft: Optional[str]  # Current version of LaTeX SoA
     citation_map: dict  # Canonical citation map (Pxxx -> source paper id)
     db_run_id: str  # PostgreSQL run UUID (empty if DB disabled)
@@ -43,10 +44,13 @@ class SOAState(TypedDict):
     # ===== QUALITY SIGNALS =====
     rubric_scores: dict[str, float]  # Multi-dimensional quality scores
     rubric_failing: list[str]  # Dimensions scoring below threshold
+    rubric_method: str  # 'llm' or 'heuristic' (set by rubric_evaluator_node)
 
     reflector_feedback: dict  # Multi-level reflector diagnostics
     reflector_passed_level: int  # 0..3, highest passed reflector level
     reflector_rewrite_attempts: int  # Number of writer rewrites triggered by reflector
+    
+    reviewer_feedback: Optional[dict]  # Academic peer review feedback (from reviewer node)
     
     # ===== VERIFICATION & REPAIR =====
     verification_results: Optional[list[dict]]  # Hallucination violations

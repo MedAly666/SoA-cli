@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Quick activation script for SOA-CLI virtual environment
+# Quick activation script for SurGen virtual environment
 # Run with: source activate.sh
 
 if [ -d ".venv" ]; then

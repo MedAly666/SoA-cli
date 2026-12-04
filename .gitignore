@@ -61,7 +61,7 @@ artifacts/states/*.json
 artifacts/benchmark/*.json
 artifacts/benchmark/prompts/*.txt
 
-db_outputs/
+output/
 
 
 
@@ -71,7 +71,7 @@ memory/
 
 # Thematic contract (user-specific, regenerate as needed)
 theme_input.json
-THEMATIC_CONTRACT.json
+thematic_contract.json
 
 # Papers (add your own, don't commit)
 papers-*/
@@ -94,6 +94,9 @@ _*.txt
 *.log
 *.out
 *.toc
+*.bbl
+*.blg
+*.xdv
 *.gz
 *.zip
 *.fls
@@ -105,3 +108,9 @@ _*.txt
 !artifacts/.gitkeep
 !papers/.gitkeep
 !vector_db/.gitkeep
+
+# Runtime logs (logs/surgen-<thread>.log, .jsonl, prompts/)
+logs/
+
+# LangGraph checkpoints (regenerated on every run, keyed by --thread-id)
+.checkpoints/

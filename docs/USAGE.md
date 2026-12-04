@@ -1,6 +1,6 @@
-# SOA-CLI User Guide
+# SurGen User Guide
 
-Complete guide to using SOA-CLI efficiently for generating publication-quality surveys.
+Complete guide to using SurGen efficiently for generating publication-quality surveys.
 
 ## Table of Contents
 
@@ -18,25 +18,23 @@ Complete guide to using SOA-CLI efficiently for generating publication-quality s
 
 ### Prerequisites
 
-1. **Python 3.8+**
-2. **LLM CLI Tool** - One of:
-   - `qwen` (recommended)
-   - `claude`
-   - `gemini`
-   - `gpt`
-   - `glm`
+1. **Python 3.10+**
+2. **LLM API access** - One of:
+   - Any OpenAI-compatible API (OpenAI, OpenRouter, NVIDIA NIM, Groq, DeepSeek, Together, Mistral, Ollama, LM Studio, vLLM, ...)
+   - Anthropic Messages API
+   - Google Gemini API
 
 ### Installation
 
 ```bash
 # Clone and install
 git clone <repo-url>
-cd SOA-CLI
+cd SurGen
 pip install -r requirements.txt
 
 # Configure
 cp .env.example .env
-# Edit .env: set LLM_PROVIDER and other settings
+# Edit .env: set LLM_API_STYLE, LLM_API_BASE, LLM_API_KEY, LLM_MODEL
 ```
 
 ### First Run
@@ -47,9 +45,9 @@ mkdir -p papers
 cp /path/to/papers/*.pdf papers/
 
 # Run
-python soa_cli.py
+python surgen.py
 
-# Output: STATE_OF_THE_ART.md
+# Output: output/survey.md
 ```
 
 ## Workflow Overview
@@ -64,20 +62,20 @@ python soa_cli.py
 
 1. **Theme Definition**
    - Interactive prompt OR manual `theme_input.json`
-   - System generates `THEMATIC_CONTRACT.json`
+   - System generates `thematic_contract.json`
 
 2. **Paper Collection**
    - Manual: Drop PDFs in `papers/`
    - Automatic: Use `--search-papers` (PRISMA methodology)
 
 3. **Pipeline Execution**
-   - 16-stage LangGraph pipeline
+   - 18-stage LangGraph pipeline
    - Parallel processing (reader, extractor, critic)
    - Automatic quality validation and repair
 
 4. **Output Review**
-   - `STATE_OF_THE_ART.md` - Final survey
-   - Quality reports in `db_outputs/soa/`
+   - `output/survey.md` - Final survey
+   - Quality reports and stage payloads in PostgreSQL (`artifacts`, `metrics`)
 
 ## Defining Your Research Theme
 
@@ -92,20 +90,20 @@ The thematic contract:
 ### Method 1: Interactive (Recommended)
 
 ```bash
-python soa_cli.py
+python surgen.py
 # Prompt: "Enter theme description:"
 # Example: "Deep learning methods for medical image segmentation"
 ```
 
 System generates:
 - `theme_input.json` - Structured input
-- `THEMATIC_CONTRACT.json` - Final contract
+- `thematic_contract.json` - Final contract
 
 ### Method 2: Manual Control
 
 ```bash
 # Create template
-python src/theme_builder.py template
+python -m src.theme_builder template
 
 # Edit theme_input.json
 {
@@ -128,10 +126,10 @@ python src/theme_builder.py template
 }
 
 # Build contract
-python src/theme_builder.py build
+python -m src.theme_builder build
 
 # Review
-python src/theme_builder.py show
+python -m src.theme_builder show
 ```
 
 ### Theme Best Practices
@@ -175,7 +173,7 @@ python src/theme_builder.py show
 ```bash
 # Simply add PDFs
 cp ~/Downloads/*.pdf papers/
-python soa_cli.py
+python surgen.py
 ```
 
 **Recommendations**:
@@ -187,7 +185,7 @@ python soa_cli.py
 
 ```bash
 # Step 1: Search
-python soa_cli.py --search-papers
+python surgen.py --search-papers
 # Generates: paper_candidates.json
 
 # Step 2: Review candidates
@@ -196,11 +194,11 @@ python soa_cli.py --search-papers
 # - Set "status": "rejected" for papers to exclude
 
 # Step 3: Download
-python soa_cli.py --download-papers
+python surgen.py --download-papers
 # Downloads approved papers to papers/
 
 # Step 4: Run pipeline
-python soa_cli.py
+python surgen.py
 ```
 
 **Configure Search** (in `.env`):
@@ -231,32 +229,61 @@ PAPER_REQUIRE_WHITELIST=true
 ### Basic Run
 
 ```bash
-python soa_cli.py
+python surgen.py
 ```
 
 ### Common Options
 
 ```bash
-# Clean start (clear cache)
-python soa_cli.py --clean
+# Clear legacy local artifacts (does not clear DB caches)
+python surgen.py --clean
 
 # More repair iterations (better quality)
-python soa_cli.py --max-repair 5
+python surgen.py --max-repair 5
 
 # Auto-detect cluster count
-python soa_cli.py --clusters auto
+python surgen.py --clusters auto
 
 # Custom cluster count
-python soa_cli.py --clusters 8
+python surgen.py --clusters 8
 
 # Resume from checkpoint
-python soa_cli.py --resume
+python surgen.py --resume
+
+# Resume a specific run thread
+python surgen.py --thread-id my-run-01 --resume
 
 # Custom papers directory
-python soa_cli.py --papers /path/to/papers
+python surgen.py --papers /path/to/papers
 ```
 
 ### Configuration Tuning
+
+### Checkpoint / Resume Behavior
+
+- SurGen writes stage-by-stage checkpoints to `.checkpoints/<thread-id>.json`.
+- Use `--thread-id` consistently to resume the same run state.
+- `--resume` restores the saved state, but the graph still re-executes from `theme_builder`; unchanged papers are skipped via the PostgreSQL `paper_processing_cache`.
+- Checkpointing is independent of LangGraph's in-memory saver and survives process restarts.
+
+### Cross-Model Reviewer (Recommended)
+
+To avoid self-review bias, point the reviewer at a different API or model:
+
+```bash
+export LLM_API_STYLE=openai
+export LLM_API_BASE=https://openrouter.ai/api/v1
+export LLM_MODEL=openai/gpt-4o-mini
+
+export REVIEWER_LLM_API_STYLE=anthropic
+export REVIEWER_LLM_API_BASE=https://api.anthropic.com/v1
+export REVIEWER_LLM_API_KEY=sk-ant-...
+export REVIEWER_LLM_MODEL=claude-sonnet-4-5
+```
+
+If `REVIEWER_LLM_*` is not set, the reviewer reuses the main model (self-review).
+
+> **Migrating from CLI mode:** `LLM_PROVIDER` and `REVIEWER_LLM_PROVIDER` are no longer read. SurGen now calls HTTP APIs directly; configure `LLM_API_STYLE`, `LLM_API_BASE`, `LLM_API_KEY`, and `LLM_MODEL` instead.
 
 Edit `.env` for your needs:
 
@@ -284,24 +311,26 @@ CLUSTER_COUNT=12
 
 ### Pipeline Stages
 
-The pipeline runs 16 stages automatically:
+The pipeline runs 18 stages automatically:
 
 1. **theme_builder**: Create thematic contract
 2. **reader_map**: Parse PDFs (parallel)
 3. **extractor_map**: Extract facts (parallel)
 4. **critic_map**: Assess quality (parallel)
-5. **vectorize**: Create embeddings
+5. **vectorize**: Build sentence-transformers embeddings for clustering and RAG
 6. **build_graph**: Build citation network
-7. **cluster**: Group similar papers
-8. **interpret_clusters**: Name clusters
+7. **cluster**: Group similar papers (k-means with silhouette auto-detection; heuristic fallback)
+8. **interpret_clusters**: Name clusters with LLM
 9. **synthesis**: Cross-paper insights
-10. **writer**: Generate survey
-11. **reflector**: Quality check (may loop to writer)
-12. **rubric_evaluator**: Score quality
-13. **verifier**: Detect hallucinations
-14. **repair**: Fix issues (may loop to verifier)
-15. **final_output**: Finalize
-16. **figures_generator**: (skipped in markdown mode)
+10. **table_generator**: Generate comparison tables grounded in extracted facts
+11. **writer**: Generate survey (may loop back via reflector)
+12. **reflector**: LLM quality check (may loop to writer, max 2 rewrites)
+13. **rubric_evaluator**: LLM multi-dimensional scoring
+14. **reviewer**: Cross-model peer review (set `REVIEWER_LLM_*` for genuine cross-model review)
+15. **verifier**: Detect hallucinations (citation key validation + LLM claim grounding)
+16. **repair**: Fix issues (may loop to verifier, up to `--max-repair` iterations)
+17. **final_output**: Finalize and persist timing
+18. **figures_generator**: Embed Mermaid diagrams into draft
 
 **Typical Runtime**:
 - 10 papers: 10-20 minutes
@@ -312,7 +341,7 @@ The pipeline runs 16 stages automatically:
 
 ### Primary Output
 
-**STATE_OF_THE_ART.md**
+**output/survey.md**
 - Final survey in Markdown format
 - Pandoc-compatible (can convert to LaTeX, PDF, DOCX)
 - Ready for submission after manual review
@@ -344,20 +373,12 @@ The pipeline runs 16 stages automatically:
 
 ### Quality Reports
 
-**db_outputs/soa/rubric_report.json**
+**PostgreSQL `artifacts` (`logical_name='rubric_evaluator.scores'`)**
 ```json
 {
-  "scores": {
-    "thematic_coherence": 4.5,
-    "technical_depth": 4.2,
-    "synthesis_quality": 4.8,
-    "evidence_citation_integrity": 4.6,
-    "critical_analysis_rigor": 4.3,
-    "writing_quality": 4.4,
-    "structural_completeness": 4.7,
-    "publication_readiness": 4.5
-  },
-  "overall_assessment": "ready"
+   "scores": {"coverage": 4.0, "grounding": 4.2, "organization": 4.1, "clarity": 4.0},
+   "failing": [],
+   "method": "llm"
 }
 ```
 
@@ -368,7 +389,7 @@ The pipeline runs 16 stages automatically:
 - 2.0-2.9: Weak (needs work)
 - 1.0-1.9: Poor (major revision)
 
-**db_outputs/soa/hallucination_report.json**
+**PostgreSQL `artifacts` (`logical_name='verifier.hallucination_report'`)**
 ```json
 {
   "total_claims_checked": 150,
@@ -387,18 +408,18 @@ The pipeline runs 16 stages automatically:
 
 ### Intermediate Artifacts
 
-**THEMATIC_CONTRACT.json**
+**thematic_contract.json**
 - Research scope definition
 - Core questions
 - In/out scope boundaries
 
-**db_outputs/soa/citation_map.json**
-- Maps canonical IDs (P001, P002) to paper titles
-- Used for citation resolution
+**PostgreSQL `artifacts` table**
+- Contains stage payloads (`reader.outputs`, `extractor.outputs`, `critic.outputs`, `cluster.raw_clusters`, `synthesis.outputs`, etc.)
+- Query by `run_id`, `stage_name`, or `logical_name`
 
-**logs/soa_pipeline_*.log**
-- Detailed execution log
-- Useful for debugging
+**.checkpoints/<thread-id>.json**
+- Crash-safe pipeline state, rewritten after each stage
+- Useful for `--resume` and debugging; the pipeline logs to stdout (no file logger)
 
 ## Optimizing Quality
 
@@ -438,12 +459,13 @@ Before considering output final:
 
 ```bash
 # Increase repair iterations
-python soa_cli.py --max-repair 5 --clean
+python surgen.py --max-repair 5 --clean
 
 # Adjust LLM settings
 # In .env:
 LLM_TIMEOUT=600
-LLM_TEMPERATURE=0.2  # More deterministic
+LLM_TEMPERATURE=0.2
+LLM_MAX_TOKENS=16384
 ```
 
 **If synthesis is weak**:
@@ -454,15 +476,15 @@ LLM_TEMPERATURE=0.2  # More deterministic
 # Recommended: 20-50 papers
 
 # Check cluster count
-python soa_cli.py --clusters auto
+python surgen.py --clusters auto
 ```
 
 **If citations are missing**:
 
 ```bash
-# Check citation_map.json
+# Inspect the citation map in the DB / state.citation_map (canonical Pxxx IDs)
 # Ensure all papers were extracted successfully
-# Re-run with --clean if needed
+# Re-run with --max-repair if needed
 ```
 
 ### Manual Review
@@ -504,10 +526,7 @@ prompts/extractor.system.txt    # Fact extraction
 # ... etc
 ```
 
-**After editing prompts**:
-```bash
-python soa_cli.py --clean  # Force re-run with new prompts
-```
+**After editing prompts**: prompts are read on every run. `--clean` only clears legacy local artifacts, so it will not force re-extraction of cached papers. To re-run reader/extractor/critic, invalidate the corresponding `paper_processing_cache` rows (or use fresh PDFs).
 
 ### Semantic PDF Extraction
 
@@ -531,15 +550,11 @@ EXTRACT_PDF_IMAGES=false        # Save images (for vision LLM)
 - If semantic parsing fails, auto-falls back to text-only
 - No manual intervention needed
 
-### Citation Styles
+### Citations
 
-```bash
-# In .env:
-CITATION_STYLE=ieee     # [1], [2], [3]
-CITATION_STYLE=apa      # (Author, Year)
-CITATION_STYLE=chicago  # (Author Year)
-CITATION_STYLE=harvard  # (Surname Year)
-```
+In-text citations are always canonical Pandoc keys (`[@P001]`, `[@P001; @P003]`).
+Bibliography-style switches such as `CITATION_STYLE` are not applied to the
+manuscript, because the verifier and repair loop validate citation keys.
 
 ### Batch Processing
 
@@ -548,28 +563,27 @@ Process multiple surveys:
 ```bash
 # Survey 1
 cp papers-set1/*.pdf papers/
-python soa_cli.py
-mv STATE_OF_THE_ART.md survey1.md
+python surgen.py
+mv output/survey.md survey1.md
 
-# Survey 2
-python soa_cli.py --clean
+# Survey 2 (use a fresh papers/ set and thread id; DB cache is per PDF)
+python surgen.py --thread-id survey2
 cp papers-set2/*.pdf papers/
-python soa_cli.py
-mv STATE_OF_THE_ART.md survey2.md
+python surgen.py
+mv output/survey.md survey2.md
 ```
 
-### PostgreSQL Persistence (Optional)
+### PostgreSQL Persistence (Required)
 
 Enable database persistence:
 
 ```bash
 # In .env:
-SOA_DB_DSN=postgresql://user:pass@localhost/soa_db
-SOA_STORAGE_MODE=db
-SOA_DB_AUTO_INIT=true
+SURGEN_DB_DSN=postgresql://user:pass@localhost/soa_db
+SURGEN_DB_AUTO_INIT=true
 
 # Initialize schema
-python scripts/init_db.py
+python -m scripts.init_database
 ```
 
 **Benefits**:
@@ -582,15 +596,22 @@ python scripts/init_db.py
 
 ### Common Issues
 
-#### "CLI binary not found"
+#### "LLM_API_KEY is not set" / "HTTP 401"
 
 ```bash
-# Check if CLI is installed
-which qwen  # or claude, gemini, etc.
+# Set the key for your provider in .env
+LLM_API_KEY=your-key
 
-# If not found, install your chosen CLI
-# Then verify:
-qwen --help
+# Local Ollama/LM Studio without auth:
+LLM_API_ALLOW_NO_KEY=true
+```
+
+#### "HTTP 404" / model not found
+
+```bash
+# Check LLM_API_BASE and LLM_MODEL for your provider.
+# OpenRouter model ids usually include the vendor prefix:
+LLM_MODEL=openai/gpt-4o-mini
 ```
 
 #### "Timeout during writer/synthesis"
@@ -607,21 +628,21 @@ MAX_PDF_CHARS=20000
 
 ```bash
 # Increase repair iterations
-python soa_cli.py --max-repair 5
+python surgen.py --max-repair 5
 
-# Check citation_map.json exists
-ls db_outputs/soa/citation_map.json
+# Check recent stage artifacts in PostgreSQL
+psql "$SURGEN_DB_DSN" -c "select logical_name, stage_name from artifacts order by created_at desc limit 20;"
 ```
 
 #### "Papers not clustering well"
 
 ```bash
 # Try auto-detection
-python soa_cli.py --clusters auto
+python surgen.py --clusters auto
 
 # Or adjust manually
-python soa_cli.py --clusters 8  # More clusters
-python soa_cli.py --clusters 4  # Fewer clusters
+python surgen.py --clusters 8  # More clusters
+python surgen.py --clusters 4  # Fewer clusters
 ```
 
 #### "PDF extraction truncated"
@@ -638,8 +659,7 @@ USE_SEMANTIC_PDF=true
 #### "Semantic parsing failed"
 
 ```bash
-# Check logs
-tail -f logs/soa_pipeline_*.log
+# Pipeline logs to stdout; inspect the run output for parser warnings.
 
 # System auto-falls back to text-only
 # To force text-only mode:
@@ -661,22 +681,16 @@ MAX_PDF_CHARS=20000
 
 ### Debug Mode
 
+The pipeline logs to stdout/stderr; `DEBUG` is not wired and there is no file logger. Inspect the run output, `.checkpoints/<thread-id>.json`, and the DB artifact volume:
+
 ```bash
-# Enable detailed logging
-export DEBUG=true
-python soa_cli.py
-
-# Check logs
-tail -f logs/soa_pipeline_*.log
-
-# Check intermediate artifacts
-ls -la db_outputs/soa/
+psql "$SURGEN_DB_DSN" -c "select run_id, count(*) from artifacts group by run_id order by max(created_at) desc limit 5;"
 ```
 
 ### Getting Help
 
-1. **Check logs**: `logs/soa_pipeline_*.log`
-2. **Review quality reports**: `db_outputs/soa/*.json`
+1. **Check stdout/stderr** from the run and `.checkpoints/<thread-id>.json`
+2. **Review quality reports**: PostgreSQL `artifacts` and `metrics` tables
 3. **Verify configuration**: `.env`
 4. **Check documentation**: `docs/`
 5. **Open issue**: GitHub Issues
@@ -713,12 +727,13 @@ ls -la db_outputs/soa/
 - **[Configuration Guide](CONFIGURATION.md)**: Detailed settings reference
 - **[Implementation Summary](IMPLEMENTATION_SUMMARY.md)**: Technical architecture
 - **[LangGraph Guide](LANGGRAPH_GUIDE.md)**: Pipeline internals
-- **[Provider Setup](PROVIDER_SETUP.md)**: LLM CLI installation
+- **[Quick Reference](QUICKREF.md)**: Copy-paste commands
+- **[Schemas](SCHEMAS.md)**: State and database schema
 
 ---
 
 **Ready to generate your survey?**
 
 ```bash
-python soa_cli.py
+python surgen.py
 ```

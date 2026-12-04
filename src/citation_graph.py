@@ -1,4 +1,4 @@
-"""Citation graph utilities for SoA-CLI.
+"""Citation graph utilities for SurGen.
 
 Builds a directed graph over extracted papers using:
 1) Explicit citation relationships (references/cited_works fields)

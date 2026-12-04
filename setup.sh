@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# SOA-CLI Setup Script
+# SurGen Setup Script
 # Initializes the multi-agent system
 
 set -e
 
 echo "=========================================="
-echo "SOA-CLI Setup"
+echo "SurGen Setup"
 echo "=========================================="
 echo ""
 
@@ -30,7 +30,9 @@ echo "[3/5] Creating Python virtual environment (.venv)..."
 if [ -d ".venv" ]; then
     echo "    ℹ Virtual environment already exists"
 else
-    python3 -m venv .venv
+    # --system-site-packages reuses any already-installed heavy packages
+    # (e.g. torch) instead of downloading them again.
+    python3 -m venv --system-site-packages .venv
     echo "    ✓ Virtual environment created"
 fi
 
@@ -42,22 +44,24 @@ pip install --upgrade pip
 pip install -r requirements.txt
 echo "    ✓ Dependencies installed in .venv"
 
-# Check Qwen CLI
+# Check LLM API configuration
 echo ""
-echo "[5/6] Checking Qwen CLI..."
-if ! command -v qwen &> /dev/null; then
-    echo "    WARNING: qwen CLI not found"
-    echo "    Please install Qwen CLI before running the pipeline"
-    echo "    See: https://github.com/QwenLM/Qwen"
+echo "[5/6] Checking LLM API configuration..."
+if [ ! -f .env ]; then
+    echo "    WARNING: .env not found"
+    echo "    Copy .env.example to .env and set LLM_API_STYLE / LLM_API_BASE / LLM_API_KEY / LLM_MODEL"
+elif grep -qE '^LLM_MODEL=.+' .env && grep -qE '^LLM_API_BASE=.+' .env; then
+    echo "    ✓ LLM API settings found in .env"
 else
-    echo "    ✓ qwen CLI available"
+    echo "    WARNING: LLM API settings are incomplete in .env"
+    echo "    Set LLM_API_STYLE, LLM_API_BASE, LLM_API_KEY, and LLM_MODEL"
 fi
 
 # Make scripts executable
 echo ""
 echo "[6/6] Making scripts executable..."
-chmod +x soa_cli.py
-echo "    ✓ soa_cli.py is executable"
+chmod +x surgen.py
+echo "    ✓ surgen.py is executable"
 
 
 # Final instructions
@@ -80,13 +84,13 @@ echo "2. Add your PDF papers to the papers/ directory:"
 echo "   cp /path/to/papers/*.pdf papers/"
 echo ""
 echo "3. Run the complete pipeline:"
-echo "   python3 soa_cli.py"
+echo "   python3 surgen.py"
 echo ""
-echo "4. Find your State of the Art in:"
-echo "   STATE_OF_THE_ART.tex"
+echo "4. Find your survey in:"
+echo "   SURVEY.md"
 echo ""
-echo "Optional: Test the installation:"
-echo "   python3 test_langgraph.py"
+echo "Optional: Verify the database schema:"
+echo "   python -m scripts.init_database"
 echo ""
 echo "To deactivate the virtual environment later:"
 echo "   deactivate"

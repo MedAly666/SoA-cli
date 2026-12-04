@@ -1,16 +1,16 @@
-# SOA-CLI Docs
+# SurGen Docs
 
-This documentation reflects the current codebase behavior as of April 2026.
+This documentation reflects the current codebase behavior.
 
 ## What This System Does
 
-SOA-CLI generates a State of the Art survey from PDFs using a LangGraph pipeline.
+SurGen generates a survey from PDFs using a LangGraph pipeline.
 
 Current runtime mode is DB-first:
 - State flows in-memory through LangGraph.
-- PostgreSQL persistence is optional and enabled only when `SOA_DB_DSN` is configured and reachable.
+- PostgreSQL persistence is required and enabled via `SURGEN_DB_DSN`.
 - Core pipeline execution does not require JSON artifact handoff between stages.
-- Primary output is markdown: `db_outputs/soa/state_of_the_art.md`.
+- Primary output is markdown: `output/survey.md` (the only file the pipeline writes).
 
 ## Read First
 
@@ -20,22 +20,9 @@ Current runtime mode is DB-first:
 
 ## Internals
 
-- `docs/LANGGRAPH_GUIDE.md`: real node order, routing, and loop behavior.
+- `docs/LANGGRAPH_GUIDE.md`: node order, routing, and loop behavior.
 - `docs/SCHEMAS.md`: LangGraph state schema and PostgreSQL schema.
 - `docs/QUALITY_AND_GROUNDING_PIPELINE.md`: writer, reflector, rubric, verifier, repair.
-- `docs/IMPLEMENTATION_SUMMARY.md`: what is implemented vs legacy/disabled.
-
-## Specialized / Historical Notes
-
-These pages are kept for context and migration history, but are explicitly aligned with current behavior:
-- `docs/ARTIFACTS_GUIDE.md`
-- `docs/PAPER_FETCHER_GUIDE.md`
-- `docs/PROVIDER_SETUP.md`
-- `docs/SEMANTIC_PDF_IMPLEMENTATION.md`
-- `docs/MULTIMODAL_PDF_SOLUTION.md`
-- `docs/THEMATIC_PRIMING.md`
-- `docs/THEMATIC_IMPLEMENTATION.md`
-- `docs/TOON_MIGRATION.md`
-- `docs/VECTOR_DB_AND_CLEAN.md`
-- `docs/hallucination.md`
-- `docs/vectordb.md`
+- `docs/IMPLEMENTATION_SUMMARY.md`: what is implemented vs legacy.
+- `docs/DATABASE_INTEGRATION.md`: table usage, cache behavior, and verification queries.
+- `docs/PAPER_FETCHER_GUIDE.md`: PRISMA search/download workflow.

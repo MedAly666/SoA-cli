@@ -1,1 +1,1 @@
-"""LangGraph-based SOA-CLI pipeline."""
+"""LangGraph-based SurGen pipeline."""

@@ -1,19 +1,27 @@
 # Paper Fetcher Guide
 
-Paper fetcher logic exists in `src/paper_fetcher.py` and helper functions in `soa_cli.py`.
+Paper fetcher logic exists in `src/paper_fetcher.py` and helper functions in `surgen.py`.
 
 ## Current CLI Status
 
-The current `argparse` in `soa_cli.py` does not expose `--search-papers`, `--download-papers`, or `--prisma-report` flags.
+`surgen.py` exposes the following paper-fetcher flags:
 
-## What Exists In Code
+- `--search-papers`
+- `--download-papers`
+- `--prisma-report`
+
+These are implemented in `main()` and call:
 
 - `search_papers_command(...)`
 - `download_papers_command()`
 - `prisma_report_command()`
 
-These can be re-exposed by adding CLI arguments in `main()` if needed.
+## Practical Workflow
 
-## Practical Recommendation
+1. Run `python surgen.py --search-papers`.
+2. Review and edit `paper_candidates.json` statuses.
+3. Run `python surgen.py --download-papers`.
+4. Run `python surgen.py` for the full pipeline.
+5. Optionally run `python surgen.py --prisma-report`.
 
-For the current production path, place PDFs directly in `papers/` and run the main pipeline.
+Manual `papers/` placement remains supported and is still the simplest path when you already have local PDFs.

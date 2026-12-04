@@ -1,9 +1,11 @@
-"""Build and compile the SOA-CLI LangGraph."""
+"""Build and compile the SurGen LangGraph."""
 
 from typing import Literal
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 
+from ..logging_config import get_logger
+from ..logging_config import kv
 from .state import SOAState
 from .nodes import (
     theme_builder_node,
@@ -15,14 +17,18 @@ from .nodes import (
     cluster_node,
     interpret_clusters_node,
     synthesis_node,
+    table_generator_node,
     writer_node,
     reflector_node,
     rubric_evaluator_node,
+    reviewer_node,
     verifier_node,
     repair_node,
     final_output_node,
     figures_generator_node,
 )
+
+log = get_logger(__name__)
 
 
 def route_after_verification(state: SOAState) -> Literal["repair", "final_output"]:
@@ -37,16 +43,55 @@ def route_after_verification(state: SOAState) -> Literal["repair", "final_output
     passed = state.get("verification_passed", False)
     iteration = state.get("repair_iteration", 0)
     max_iterations = state.get("max_repair_iterations", 3)
+    report = state.get("hallucination_report") or {}
     
     if passed:
-      print(f"\n[Router] ✓ Verification passed → Final Output")
+      log.info(kv("router.verification_passed", next_node="final_output"))
+      return "final_output"
+
+    # If verifier could not ground claims due provider/runtime failures and found
+    # no concrete violations, repairing is unlikely to help and can cause long loops.
+    if (
+        isinstance(report, dict)
+        and int(report.get("total_violations", 0)) == 0
+        and report.get("status") in {"partial", "failed"}
+    ):
+      err = str(report.get("error") or "")
+      if "Grounding LLM unavailable" in err or "LLM" in err:
+        log.warning(
+            kv(
+                "router.verification_low_confidence",
+                next_node="final_output",
+                status=report.get("status"),
+                reason="LLM grounding unavailable",
+            )
+        )
+        return "final_output"
+
+    # If no draft exists, repair cannot proceed meaningfully.
+    if not (state.get("soa_draft") or "").strip():
+      log.warning(kv("router.no_draft", next_node="final_output"))
       return "final_output"
     
     if iteration >= max_iterations:
-      print(f"\n[Router] ✗ Max iterations reached ({iteration}/{max_iterations}) → Final Output")
+      log.warning(
+          kv(
+              "router.max_iterations",
+              next_node="final_output",
+              iteration=iteration,
+              max_iterations=max_iterations,
+          )
+      )
       return "final_output"
     
-    print(f"\n[Router] → Repair (iteration {iteration + 1}/{max_iterations})")
+    log.info(
+        kv(
+            "router.repair",
+            next_node="repair",
+            iteration=iteration + 1,
+            max_iterations=max_iterations,
+        )
+    )
     return "repair"
 
 
@@ -63,20 +108,33 @@ def route_after_reflector(state: SOAState) -> Literal["writer", "rubric_evaluato
     attempts = int(state.get("reflector_rewrite_attempts", 0))
 
     if passed_level >= 3:
-        print("\n[Router] ✓ Reflector passed all levels -> Rubric Evaluator")
+        log.info(kv("router.reflector_passed", next_node="rubric_evaluator"))
         return "rubric_evaluator"
 
     if attempts >= 2:
-        print("\n[Router] ⚠ Reflector rewrite limit reached (2) -> Rubric Evaluator")
+        log.warning(
+            kv(
+                "router.reflector_rewrite_limit",
+                next_node="rubric_evaluator",
+                attempts=attempts,
+            )
+        )
         return "rubric_evaluator"
 
-    print(f"\n[Router] → Writer rewrite requested (attempt {attempts}/2)")
+    log.info(
+        kv(
+            "router.writer_rewrite",
+            next_node="writer",
+            attempt=attempts + 1,
+            max_attempts=2,
+        )
+    )
     return "writer"
 
 
 def build_graph() -> StateGraph:
     """
-    Build the complete SOA-CLI pipeline graph.
+    Build the complete SurGen pipeline graph.
     
     Graph structure:
         START
@@ -99,11 +157,15 @@ def build_graph() -> StateGraph:
           ↓
         synthesis
           ↓
+        table_generator (NEW)
+          ↓
         writer
           ↓
         reflector
           ↓ [conditional]
         writer (rewrite loop, max 2) OR rubric_evaluator
+          ↓
+        reviewer (NEW)
           ↓
         verifier
           ↓
@@ -127,9 +189,11 @@ def build_graph() -> StateGraph:
     workflow.add_node("cluster", cluster_node)
     workflow.add_node("interpret_clusters", interpret_clusters_node)
     workflow.add_node("synthesis", synthesis_node)
+    workflow.add_node("table_generator", table_generator_node)  # NEW
     workflow.add_node("writer", writer_node)
     workflow.add_node("reflector", reflector_node)
     workflow.add_node("rubric_evaluator", rubric_evaluator_node)
+    workflow.add_node("reviewer", reviewer_node)  # NEW
     workflow.add_node("verifier", verifier_node)
     workflow.add_node("repair", repair_node)
     workflow.add_node("final_output", final_output_node)
@@ -145,7 +209,8 @@ def build_graph() -> StateGraph:
     workflow.add_edge("build_graph", "cluster")
     workflow.add_edge("cluster", "interpret_clusters")
     workflow.add_edge("interpret_clusters", "synthesis")
-    workflow.add_edge("synthesis", "writer")
+    workflow.add_edge("synthesis", "table_generator")  # NEW: synthesis → table_generator
+    workflow.add_edge("table_generator", "writer")     # NEW: table_generator → writer
     workflow.add_edge("writer", "reflector")
 
     workflow.add_conditional_edges(
@@ -157,7 +222,8 @@ def build_graph() -> StateGraph:
       }
     )
 
-    workflow.add_edge("rubric_evaluator", "verifier")
+    workflow.add_edge("rubric_evaluator", "reviewer")  # NEW: rubric_evaluator → reviewer
+    workflow.add_edge("reviewer", "verifier")          # NEW: reviewer → verifier
     
     # Conditional edge after verification
     workflow.add_conditional_edges(

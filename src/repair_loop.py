@@ -1,5 +1,5 @@
 """
-Automatic rewrite and self-repair loop for State of the Art.
+Automatic rewrite and self-repair loop for survey generation.
 Built according to rewriter.md specifications.
 
 Principle: Never rewrite the whole document.
@@ -7,7 +7,6 @@ Only rewrite provably broken sentences using explicit evidence.
 """
 
 import json
-import subprocess
 from pathlib import Path
 from .hallucination_detector import run_hallucination_checks
 
@@ -78,7 +77,7 @@ def run_repair_agent(sentence, issue, evidence):
         with open(prompt_path, "r", encoding='utf-8') as f:
             system_prompt = f.read()
     except FileNotFoundError:
-        print("[!] Repair system prompt not found")
+        log.error(kv("repair.prompt_missing"))
         return sentence
     
     # Prepare user prompt
@@ -90,7 +89,7 @@ def run_repair_agent(sentence, issue, evidence):
     
     # Check for LLM failure
     if repaired.startswith("__LLM_FAILURE__:"):
-        print(f"[!] Repair agent failed: {repaired}")
+        log.error(kv("repair.agent_failed", detail=str(repaired)[:500]))
         return sentence  # Return original if repair fails
     
     return repaired.strip() if repaired else sentence
@@ -110,18 +109,22 @@ def repair_document(soa_text, violations, extracted_db):
     """
     repaired_text = soa_text
     
-    print("\n" + "="*60)
-    print("STARTING REPAIR LOOP")
-    print("="*60)
+    log.info(kv("repair.loop_start", max_iterations=MAX_REPAIR_ITERATIONS))
     
     for iteration in range(MAX_REPAIR_ITERATIONS):
-        print(f"\n[Iteration {iteration + 1}/{MAX_REPAIR_ITERATIONS}]")
+        log.info(
+            kv(
+                "repair.iteration",
+                iteration=iteration + 1,
+                max_iterations=MAX_REPAIR_ITERATIONS,
+            )
+        )
         
         if not violations:
-            print("[✓] No violations detected - document is clean")
+            log.info(kv("repair.clean", violations=0))
             return repaired_text, True
         
-        print(f"[+] Repairing {len(violations)} violations")
+        log.info(kv("repair.start", violations=len(violations)))
         
         # Process each violation
         repairs_made = 0
@@ -133,7 +136,7 @@ def repair_document(soa_text, violations, extracted_db):
             claim = v["claim"]
             issue = v.get("issue", "unspecified")
             
-            print(f"    Repairing: {claim[:60]}...")
+            log.debug(kv("repair.claim", claim=claim[:60]))
             
             # Get evidence for repair
             evidence = get_evidence(v, extracted_db)
@@ -145,14 +148,14 @@ def repair_document(soa_text, violations, extracted_db):
             if repaired_sentence != claim:
                 repaired_text = repaired_text.replace(claim, repaired_sentence)
                 repairs_made += 1
-                print(f"      ✓ Repaired")
+                log.debug(kv("repair.claim_repaired"))
             else:
-                print(f"      - No change")
+                log.debug(kv("repair.claim_unchanged"))
         
-        print(f"[+] Made {repairs_made} repairs")
+        log.info(kv("repair.repairs_made", count=repairs_made))
         
         # Re-validate
-        print(f"[+] Re-validating document...")
+        log.info(kv("repair.revalidating"))
         
         # Re-run hallucination checks
         report = run_hallucination_checks(repaired_text, extracted_db)
@@ -161,12 +164,17 @@ def repair_document(soa_text, violations, extracted_db):
         violations = [v for v in report["details"] if "claim" in v]
         
         if len(violations) == 0:
-            print("[✓] All violations resolved!")
+            log.info(kv("repair.resolved", violations=0))
             return repaired_text, True
     
     # Max iterations reached
-    print(f"\n[!] Max iterations ({MAX_REPAIR_ITERATIONS}) reached")
-    print(f"[!] {len(violations)} unrepairable violations remain")
+    log.warning(
+        kv(
+            "repair.max_iterations",
+            max_iterations=MAX_REPAIR_ITERATIONS,
+            remaining_violations=len(violations),
+        )
+    )
     
     # Generate failure report
     failure_report = {
@@ -185,7 +193,7 @@ def repair_document(soa_text, violations, extracted_db):
     with open("artifacts/soa/repair_failure.json", 'w', encoding='utf-8') as f:
         json.dump(failure_report, f, indent=2)
     
-    print("[✓] Failure report saved to artifacts/soa/repair_failure.json")
+    log.info(kv("repair.failure_report_saved", path="artifacts/soa/repair_failure.json"))
     
     return repaired_text, False
 
@@ -206,15 +214,15 @@ def repair_pipeline(soa_file, extracted_db, critic_db=None):
     with open(soa_file, 'r', encoding='utf-8') as f:
         soa_text = f.read()
     
-    print(f"[+] Loaded SoA from {soa_file}")
+    log.info(kv("repair.loaded", path=str(soa_file)))
     
     # Run initial hallucination checks
-    print("[+] Running initial hallucination detection...")
+    log.info(kv("repair.detecting"))
     violations_report = run_hallucination_checks(soa_text, extracted_db, critic_db)
     
     # Check if repair is needed
     if violations_report["total_violations"] == 0:
-        print("[✓] No violations detected - SoA is clean")
+        log.info(kv("repair.clean", violations=0))
         
         # Save final version in multiple formats if requested
         import os
@@ -223,7 +231,7 @@ def repair_pipeline(soa_file, extracted_db, critic_db=None):
         output_format = os.getenv('OUTPUT_FORMAT', 'latex')
         exporter = SOAExporter()
         output_dir = "artifacts/soa"
-        base_name = "state_of_the_art_final"
+        base_name = "survey_final"
         
         if output_format == "all":
             export_all_formats(soa_text, output_dir, base_name)
@@ -235,16 +243,16 @@ def repair_pipeline(soa_file, extracted_db, critic_db=None):
             try:
                 exporter.to_docx(soa_text, f"{output_dir}/{base_name}.docx")
             except ImportError:
-                print("  ! Word export requires python-docx, saving as LaTeX")
+                log.warning(kv("export.docx_unavailable", fallback="latex"))
                 exporter.to_latex(soa_text, f"{output_dir}/{base_name}.tex")
         
-        print(f"[✓] Saved final SoA to {output_dir}/{base_name}.*")
+        log.info(kv("export.saved", path=f"{output_dir}/{base_name}.*"))
         return True
     
     # Extract violations with claims
     violations = [v for v in violations_report["details"] if "claim" in v or v.get("detector") == "fact_coverage"]
     
-    print(f"[!] {len(violations)} violations detected - starting repair")
+    log.warning(kv("repair.violations_detected", count=len(violations)))
     
     # Run repair loop
     final_text, success = repair_document(soa_text, violations, extracted_db)
@@ -256,7 +264,7 @@ def repair_pipeline(soa_file, extracted_db, critic_db=None):
     output_format = os.getenv('OUTPUT_FORMAT', 'latex')
     exporter = SOAExporter()
     output_dir = "artifacts/soa"
-    base_name = "state_of_the_art_final" if success else "state_of_the_art_repaired_partial"
+    base_name = "survey_final" if success else "survey_repaired_partial"
     
     if success:
         if output_format == "all":
@@ -269,19 +277,22 @@ def repair_pipeline(soa_file, extracted_db, critic_db=None):
             try:
                 exporter.to_docx(final_text, f"{output_dir}/{base_name}.docx")
             except ImportError:
-                print("  ! Word export requires python-docx, saving as LaTeX")
+                log.warning(kv("export.docx_unavailable", fallback="latex"))
                 exporter.to_latex(final_text, f"{output_dir}/{base_name}.tex")
         
-        print(f"\n[✓] Successfully repaired SoA")
-        print(f"[✓] Saved final version to {output_dir}/{base_name}.*")
+        log.info(kv("repair.success", path=f"{output_dir}/{base_name}.*"))
         return True
     else:
         # For partial repairs, always save as LaTeX
         exporter.to_latex(final_text, f"{output_dir}/{base_name}.tex")
         
-        print(f"\n[!] Partial repair only")
-        print(f"[!] Saved partially repaired version to {output_dir}/{base_name}.tex")
-        print(f"[!] See artifacts/soa/repair_failure.json for details")
+        log.warning(
+            kv(
+                "repair.partial",
+                path=f"{output_dir}/{base_name}.tex",
+                details="artifacts/soa/repair_failure.json",
+            )
+        )
         return False
 
 
@@ -289,7 +300,7 @@ if __name__ == "__main__":
     import sys
     
     if len(sys.argv) < 3:
-        print("Usage: python repair_loop.py <soa_file> <extracted_folder>")
+        log.info("Usage: python repair_loop.py <soa_file> <extracted_folder>")
         sys.exit(1)
     
     # Load extracted papers

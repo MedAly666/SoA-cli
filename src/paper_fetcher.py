@@ -1,5 +1,5 @@
 """
-PRISMA-Compliant Paper Fetcher for SOA-CLI.
+PRISMA-Compliant Paper Fetcher for SurGen.
 
 Implements systematic literature review methodology following:
 - PRISMA (Preferred Reporting Items for Systematic Reviews and Meta-Analyses)
@@ -9,6 +9,7 @@ Implements systematic literature review methodology following:
 """
 
 import json
+import os
 import requests
 import time
 from pathlib import Path
@@ -16,6 +17,10 @@ from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 import re
+from src.logging_config import get_logger
+from src.logging_config import kv
+
+log = get_logger('__name__')
 
 
 @dataclass
@@ -106,7 +111,12 @@ class VenueWhitelist:
     def _load_whitelist(self) -> Dict:
         """Load venue whitelist from config file."""
         if not self.config_file.exists():
-            print(f"  ⚠️  Venue whitelist not found: {self.config_file}")
+            log.warning(
+                kv(
+                    "prisma.venue_whitelist_missing",
+                    path=str(self.config_file),
+                )
+            )
             return {"conferences": {}, "journals": {}}
         
         with open(self.config_file, 'r', encoding='utf-8') as f:
@@ -194,35 +204,36 @@ class PRISMAPaperFetcher:
         Returns:
             Dictionary with PRISMA report data
         """
-        print("\n" + "="*80)
-        print(" "*20 + "PRISMA SYSTEMATIC REVIEW")
-        print("="*80)
-        
+        log.info(kv("prisma.review_start"))
+
         # Stage 1: IDENTIFICATION
         identified = self.identification_stage()
-        
+
         # Stage 2: SCREENING
         screened = self.screening_stage(identified)
-        
+
         # Stage 3: ELIGIBILITY
         eligible = self.eligibility_stage(screened)
-        
+
         # Save candidates for review
         self.save_candidates(eligible, "paper_candidates.json")
-        
+
         # Stage 4: INCLUSION (optional auto-download)
         if auto_download:
             included = self.inclusion_stage(eligible)
         else:
-            print("\n" + "="*80)
-            print("REVIEW REQUIRED")
-            print("="*80)
-            print(f"\n✓ {len(eligible)} papers passed eligibility assessment")
-            print(f"✓ Candidates saved to: paper_candidates.json")
-            print(f"\n📋 Next steps:")
-            print(f"  1. Review paper_candidates.json")
-            print(f"  2. Edit 'status' field: 'approved' or 'rejected'")
-            print(f"  3. Run: python soa_cli.py --download-papers")
+            log.info(
+                kv(
+                    "prisma.review_required",
+                    eligible=len(eligible),
+                    candidates_file="paper_candidates.json",
+                    next_steps=(
+                        "1. Review paper_candidates.json "
+                        "2. Set 'status' to 'approved' or 'rejected' "
+                        "3. Run: python surgen.py --download-papers"
+                    ),
+                )
+            )
             included = []
         
         # Generate PRISMA report
@@ -237,16 +248,14 @@ class PRISMAPaperFetcher:
         """
         PRISMA Stage 1: Identify papers from multiple databases.
         """
-        print("\n" + "="*80)
-        print("STAGE 1: IDENTIFICATION")
-        print("="*80)
-        
+        log.info(kv("prisma.stage", stage="identification"))
+
         # Generate search queries from thematic contract
         queries = self.generate_search_queries()
-        print(f"\n[Search Queries Generated]: {len(queries)}")
+        log.info(kv("prisma.queries_generated", count=len(queries)))
         for i, q in enumerate(queries, 1):
-            print(f"  {i}. {q}")
-        
+            log.debug(kv("prisma.query", index=i, query=q))
+
         self.prisma_log.log_search_strategy(
             queries=queries,
             databases=self.sources,
@@ -254,30 +263,43 @@ class PRISMAPaperFetcher:
             inclusion_criteria=self.contract.get('in_scope', []),
             exclusion_criteria=self.contract.get('out_of_scope', [])
         )
-        
+
         all_papers = []
-        
+
         # Search each database
         for source in self.sources:
-            print(f"\n[Searching: {source.upper()}]")
+            log.info(kv("prisma.searching", source=source))
             try:
                 papers = self.search_database(source, queries)
-                print(f"  ✓ Found {len(papers)} records")
-                
+                log.info(kv("prisma.source_results", source=source, records=len(papers)))
+
                 # Tag with source
                 for paper in papers:
                     paper.source = source
-                
+
                 all_papers.extend(papers)
                 self.prisma_log.log_source_results(source, len(papers))
-            
+
             except Exception as e:
-                print(f"  ✗ Error searching {source}: {e}")
+                log.error(
+                    kv(
+                        "prisma.source_failed",
+                        source=source,
+                        error_type=type(e).__name__,
+                        error=str(e),
+                    )
+                )
                 self.prisma_log.log_source_results(source, 0)
-        
-        print(f"\n[Total Identified]: {len(all_papers)} records from {len(self.sources)} sources")
+
+        log.info(
+            kv(
+                "prisma.identified",
+                records=len(all_papers),
+                sources=len(self.sources),
+            )
+        )
         self.prisma_log.total_identified = len(all_papers)
-        
+
         return all_papers
     
     
@@ -306,6 +328,8 @@ Generate search queries now:"""
         try:
             client = LLMClient(timeout=60)
             response = client.call(system_prompt, user_prompt)
+            if response.startswith("__LLM_FAILURE__"):
+                raise RuntimeError(response)
             
             # Parse queries (one per line)
             queries = [q.strip() for q in response.strip().split('\n') if q.strip() and len(q.strip()) > 5]
@@ -316,23 +340,107 @@ Generate search queries now:"""
             return queries[:7] if queries else [self.contract.get('global_theme', 'research')]
         
         except Exception as e:
-            print(f"  ⚠️  LLM query generation failed: {e}")
+            log.warning(
+                kv(
+                    "prisma.query_generation_failed",
+                    error_type=type(e).__name__,
+                    error=str(e),
+                    fallback="heuristic_queries",
+                )
+            )
             # Fallback: use thematic contract keywords
             return [self.contract.get('global_theme', 'research')]
     
     
+    # ========== QUERY ADAPTATION ==========
+
+    @staticmethod
+    def _adapt_query_for_source(query: str, source: str) -> str:
+        """
+        Translate a canonical boolean query to the native syntax of each API.
+
+        Canonical syntax (produced by the LLM):
+            AND, OR, NOT, *, "phrase", (grouping)
+
+        Target syntaxes:
+            semantic_scholar : keyword-only (no boolean support) — strip operators,
+                               keep quoted phrases and wildcard stems.
+            arxiv            : supports AND, OR, ANDNOT (not NOT), no wildcards in
+                               field-prefixed queries; wrap in ti_abs_all:(...)
+            dblp             : simple keyword search — strip operators.
+            sciencedirect    : supports AND, OR, AND NOT (two words), {wildcards},
+                               "phrases"; * wildcard is valid.
+        """
+        import re as _re
+
+        if source == 'semantic_scholar':
+            # Semantic Scholar graph API is keyword-only; boolean operators are
+            # silently ignored or cause empty results.  Extract meaningful tokens.
+            # Keep quoted phrases (strip quotes), drop operators and parentheses.
+            tokens: list[str] = []
+            # Extract quoted phrases first
+            for phrase in _re.findall(r'"([^"]+)"', query):
+                tokens.append(phrase)
+            # Remove quoted phrases and operators, collect remaining words
+            remainder = _re.sub(r'"[^"]+"', ' ', query)
+            remainder = _re.sub(r'\b(AND|OR|NOT)\b', ' ', remainder)
+            remainder = _re.sub(r'[()\*]', ' ', remainder)
+            for word in remainder.split():
+                word = word.strip()
+                if len(word) > 2:
+                    tokens.append(word)
+            return ' '.join(dict.fromkeys(tokens))  # deduplicate, preserve order
+
+        elif source == 'arxiv':
+            # arXiv supports AND, OR, ANDNOT (not bare NOT).
+            # Wildcards are NOT supported in the simple query interface.
+            adapted = query
+            # Replace NOT with ANDNOT (arXiv keyword)
+            adapted = _re.sub(r'\bNOT\b', 'ANDNOT', adapted)
+            # Strip wildcards (arXiv rejects them in all: queries)
+            adapted = adapted.replace('*', '')
+            # Strip double-spaces
+            adapted = _re.sub(r'  +', ' ', adapted).strip()
+            return adapted
+
+        elif source == 'dblp':
+            # DBLP full-text search is keyword-only.
+            tokens = []
+            for phrase in _re.findall(r'"([^"]+)"', query):
+                tokens.append(phrase)
+            remainder = _re.sub(r'"[^"]+"', ' ', query)
+            remainder = _re.sub(r'\b(AND|OR|NOT)\b', ' ', remainder)
+            remainder = _re.sub(r'[()\*]', ' ', remainder)
+            for word in remainder.split():
+                if len(word) > 2:
+                    tokens.append(word)
+            return ' '.join(dict.fromkeys(tokens))
+
+        elif source == 'sciencedirect':
+            # ScienceDirect supports AND, OR, AND NOT (two words), "phrases", * wildcard.
+            # Replace bare NOT with AND NOT.
+            adapted = _re.sub(r'(?<!AND )\bNOT\b', 'AND NOT', query)
+            return adapted.strip()
+
+        # Default: return as-is
+        return query
+
     def search_database(self, source: str, queries: List[str]) -> List[PaperCandidate]:
         """
         Search a specific database with multiple queries.
+        Adapts each boolean query to the native syntax of the target API.
         """
+        adapted = [self._adapt_query_for_source(q, source) for q in queries]
         if source == 'semantic_scholar':
-            return self.search_semantic_scholar(queries)
+            return self.search_semantic_scholar(adapted)
         elif source == 'arxiv':
-            return self.search_arxiv(queries)
+            return self.search_arxiv(adapted)
         elif source == 'dblp':
-            return self.search_dblp(queries)
+            return self.search_dblp(adapted)
+        elif source == 'sciencedirect':
+            return self.search_sciencedirect(adapted)
         else:
-            print(f"  ⚠️  Unknown source: {source}")
+            log.warning(kv("prisma.unknown_source", source=source))
             return []
     
     
@@ -363,14 +471,22 @@ Generate search queries now:"""
                             all_papers.append(paper)
                 
                 elif response.status_code == 429:
-                    print(f"    Rate limited, waiting 60s...")
+                    log.warning(kv("prisma.rate_limited", source=source, wait_seconds=60))
                     time.sleep(60)
                 
                 # Be nice to the API
                 time.sleep(1)
             
             except Exception as e:
-                print(f"    Error with query '{query}': {e}")
+                log.error(
+                    kv(
+                        "prisma.query_failed",
+                        source=source,
+                        query=query,
+                        error_type=type(e).__name__,
+                        error=str(e),
+                    )
+                )
         
         return all_papers
     
@@ -417,7 +533,14 @@ Generate search queries now:"""
             return paper
         
         except Exception as e:
-            print(f"      Error parsing paper: {e}")
+            log.error(
+                kv(
+                    "prisma.parse_failed",
+                    source=source,
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+            )
             return None
     
     
@@ -454,7 +577,15 @@ Generate search queries now:"""
                 time.sleep(3)
             
             except Exception as e:
-                print(f"    Error with query '{query}': {e}")
+                log.error(
+                    kv(
+                        "prisma.query_failed",
+                        source="arxiv",
+                        query=query,
+                        error_type=type(e).__name__,
+                        error=str(e),
+                    )
+                )
         
         return all_papers
     
@@ -498,7 +629,13 @@ Generate search queries now:"""
             return paper
         
         except Exception as e:
-            print(f"      Error parsing arXiv entry: {e}")
+            log.error(
+                kv(
+                    "prisma.arxiv_parse_failed",
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+            )
             return None
     
     
@@ -506,8 +643,267 @@ Generate search queries now:"""
         """Search DBLP (computer science bibliography)."""
         # DBLP API implementation
         # For now, return empty (can be implemented later)
-        print("    DBLP search not yet implemented")
+        log.info(kv("prisma.source_unsupported", source="dblp"))
         return []
+
+
+    def search_sciencedirect(self, queries: List[str]) -> List[PaperCandidate]:
+        """
+        Search Elsevier content via the Scopus Search API.
+
+        The ScienceDirect full-text search API (/content/search/sciencedirect)
+        requires an institutional subscription and returns 401 with a free
+        developer key.  The Scopus Search API (/content/search/scopus) is
+        accessible with the same free key and returns identical bibliographic
+        metadata (title, authors, year, venue, DOI, citation count, OA flag).
+
+        Requires ELSEVIER_API_KEY in environment (or .env).
+        API docs: https://dev.elsevier.com/documentation/ScopusSearchAPI.wadl
+
+        Rate limits (free tier): 9 req/s, 20 000 req/week.
+        """
+        api_key = os.getenv("ELSEVIER_API_KEY", "").strip()
+        if not api_key:
+            log.warning(
+                kv(
+                    "prisma.elsevier_skipped",
+                    reason="ELSEVIER_API_KEY not set",
+                    hint="Set ELSEVIER_API_KEY in .env to enable this source.",
+                )
+            )
+            return []
+
+        base_url = "https://api.elsevier.com/content/search/scopus"
+        headers = {
+            "X-ELS-APIKey": api_key,
+            "Accept": "application/json",
+        }
+        inst_token = os.getenv("ELSEVIER_INST_TOKEN", "").strip()
+        if inst_token:
+            headers["X-ELS-Insttoken"] = inst_token
+
+        all_papers: List[PaperCandidate] = []
+        seen_dois: set = set()
+        seen_eids: set = set()
+
+        for query in queries:
+            start = 0
+            per_page = 100
+            fetched_this_query = 0
+            max_per_query = min(100, self.max_papers)
+
+            while fetched_this_query < max_per_query:
+                params = {
+                    "query": query,
+                    "count": per_page,
+                    "start": start,
+                    "date": f"{self.min_year}-{datetime.now().year}",
+                    "sort": "citedby-count",
+                }
+
+                try:
+                    response = requests.get(
+                        base_url, headers=headers, params=params, timeout=30
+                    )
+
+                    if response.status_code == 401:
+                        log.error(
+                            kv(
+                                "prisma.elsevier_invalid_key",
+                                hint="Get a free key at https://dev.elsevier.com/apikey/manage",
+                            )
+                        )
+                        return all_papers
+
+                    if response.status_code == 429:
+                        log.warning(kv("prisma.rate_limited", source="elsevier", wait_seconds=60))
+                        time.sleep(60)
+                        continue
+
+                    if response.status_code != 200:
+                        log.error(
+                            kv(
+                                "prisma.elsevier_http_error",
+                                status_code=response.status_code,
+                                body=response.text[:200],
+                            )
+                        )
+                        break
+
+                    data = response.json()
+                    results_container = data.get("search-results") or {}
+                    entries = results_container.get("entry", [])
+
+                    if not entries:
+                        break
+
+                    for entry in entries:
+                        paper = self._parse_sciencedirect_paper(entry)
+                        if paper is None:
+                            continue
+                        # Deduplicate by DOI then by Scopus EID
+                        eid = (entry.get("eid") or "").strip()
+                        if paper.doi and paper.doi in seen_dois:
+                            continue
+                        if eid and eid in seen_eids:
+                            continue
+                        if paper.doi:
+                            seen_dois.add(paper.doi)
+                        if eid:
+                            seen_eids.add(eid)
+                        all_papers.append(paper)
+                        fetched_this_query += 1
+
+                    total_results_str = results_container.get("opensearch:totalResults", "0")
+                    try:
+                        total_results = int(total_results_str)
+                    except (ValueError, TypeError):
+                        total_results = 0
+
+                    start += len(entries)
+                    if start >= total_results or len(entries) < per_page:
+                        break
+
+                    time.sleep(0.5)
+
+                except requests.exceptions.Timeout:
+                    log.warning(
+                        kv(
+                            "prisma.scopus_timeout",
+                            query=query[:60],
+                        )
+                    )
+                    break
+                except Exception as exc:
+                    log.error(
+                    kv(
+                        "prisma.scopus_failed",
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+                )
+                    break
+
+            time.sleep(1)
+
+        log.info(kv("prisma.scopus_results", records=len(all_papers)))
+        return all_papers
+
+
+    def _parse_sciencedirect_paper(self, entry: Dict) -> Optional[PaperCandidate]:
+        """
+        Parse a single Scopus search-results entry into a PaperCandidate.
+
+        Scopus field reference:
+          dc:title, dc:creator, prism:publicationName, prism:coverDate,
+          prism:doi, citedby-count, openaccess, openaccessFlag,
+          eid, pii, subtypeDescription, prism:aggregationType
+        """
+        try:
+            title = (
+                entry.get("dc:title")
+                or entry.get("title")
+                or "Untitled"
+            ).strip()
+
+            # dc:creator is a single string "Last F." (first author only in Scopus search)
+            raw_creator = entry.get("dc:creator") or entry.get("authors") or ""
+            if isinstance(raw_creator, str) and raw_creator:
+                authors = [a.strip() for a in raw_creator.split(";") if a.strip()]
+            elif isinstance(raw_creator, list):
+                authors = [str(a).strip() for a in raw_creator if str(a).strip()]
+            else:
+                authors = ["Unknown"]
+
+            # Year from prism:coverDate (YYYY-MM-DD)
+            cover_date = entry.get("prism:coverDate") or entry.get("coverDate") or ""
+            year = 0
+            if cover_date:
+                m = re.match(r"(\d{4})", str(cover_date))
+                if m:
+                    year = int(m.group(1))
+
+            venue = (
+                entry.get("prism:publicationName")
+                or entry.get("publicationName")
+                or "Scopus"
+            ).strip()
+
+            # Scopus search API does not return abstracts inline;
+            # dc:description is empty. Leave blank — screening uses title+venue.
+            abstract = (
+                entry.get("dc:description")
+                or entry.get("description")
+                or ""
+            ).strip()
+
+            doi = (
+                entry.get("prism:doi")
+                or entry.get("doi")
+                or None
+            )
+            if doi:
+                doi = doi.strip()
+
+            citation_count_raw = (
+                entry.get("citedby-count")
+                or entry.get("citedByCount")
+                or 0
+            )
+            try:
+                citation_count = int(citation_count_raw)
+            except (ValueError, TypeError):
+                citation_count = 0
+
+            # Open access: Scopus uses integer "1"/"0" or boolean openaccessFlag
+            oa_raw = entry.get("openaccess") or entry.get("openaccessFlag") or "0"
+            open_access = str(oa_raw).lower() in ("true", "1", "yes")
+
+            # Publication type from Scopus subtypeDescription
+            subtype = (entry.get("subtypeDescription") or "").lower()
+            if "review" in subtype:
+                pub_type = "review"
+            elif "conference" in subtype:
+                pub_type = "conference"
+            elif "article" in subtype or "journal" in (entry.get("prism:aggregationType") or "").lower():
+                pub_type = "journal"
+            else:
+                pub_type = "journal"  # Scopus is predominantly journal content
+
+            # PDF URL for open-access articles via Elsevier API
+            pdf_url: Optional[str] = None
+            pii = (entry.get("pii") or "").strip()
+            if open_access and doi:
+                pdf_url = f"https://api.elsevier.com/content/article/doi/{doi}?httpAccept=application/pdf"
+            elif pii:
+                pdf_url = f"https://www.sciencedirect.com/science/article/pii/{pii}"
+
+            if year == 0:
+                return None
+
+            return PaperCandidate(
+                title=title,
+                authors=authors,
+                year=year,
+                venue=venue,
+                abstract=abstract,
+                doi=doi,
+                citation_count=citation_count,
+                publication_type=pub_type,
+                source="sciencedirect",
+                pdf_url=pdf_url,
+                open_access=open_access,
+            )
+
+        except Exception as exc:
+            log.error(
+                kv(
+                    "prisma.scopus_parse_failed",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            )
+            return None
     
     
     # ========== STAGE 2: SCREENING ==========
@@ -516,55 +912,78 @@ Generate search queries now:"""
         """
         PRISMA Stage 2: Screen titles and abstracts.
         """
-        print("\n" + "="*80)
-        print("STAGE 2: SCREENING")
-        print("="*80)
+        log.info(kv("prisma.stage", stage="screening"))
         
-        print(f"\n[Input]: {len(papers)} records")
+        log.info(kv("prisma.screening_input", records=len(papers)))
         
         # Step 2.1: Remove duplicates
         deduplicated = self.remove_duplicates(papers)
         n_duplicates = len(papers) - len(deduplicated)
-        print(f"[Duplicates Removed]: {n_duplicates}")
+        log.info(kv("prisma.duplicates_removed", count=n_duplicates))
         self.prisma_log.duplicates_removed = n_duplicates
         self.prisma_log.records_screened = len(deduplicated)
         
         # Step 2.2: Title/Abstract screening
-        print(f"\n[Title/Abstract Screening]: {len(deduplicated)} records")
+        log.info(kv("prisma.abstract_screening", records=len(deduplicated)))
         screened = []
         excluded_abstract = []
         
         for i, paper in enumerate(deduplicated, 1):
             if i % 10 == 0:
-                print(f"  Progress: {i}/{len(deduplicated)}")
+                log.debug(kv("prisma.screening_progress", index=i, total=len(deduplicated)))
             
             decision, reason = self.screen_title_abstract(paper)
             
             if decision == "include":
                 paper.screening_status = "passed"
                 screened.append(paper)
-                print(f"  ✓ [{i}] INCLUDED: {paper.title[:60]}...")
+                log.info(
+                    kv(
+                        "prisma.screen_included",
+                        index=i,
+                        title=paper.title[:60],
+                    )
+                )
             else:
                 paper.screening_status = "excluded_abstract"
                 paper.exclusion_reason = reason
                 paper.exclusion_stage = "screening"
                 paper.status = "excluded"
                 excluded_abstract.append(paper)
-                print(f"  ✗ [{i}] EXCLUDED: {paper.title[:60]}...")
-                print(f"      → Reason: {reason}")
+                log.info(
+                    kv(
+                        "prisma.screen_excluded",
+                        index=i,
+                        title=paper.title[:60],
+                        reason=reason,
+                    )
+                )
         
-        print(f"\n[Results]:")
-        print(f"  ✓ Passed: {len(screened)}")
-        print(f"  ✗ Excluded: {len(excluded_abstract)}")
+        log.info(
+            kv(
+                "prisma.screening_results",
+                passed=len(screened),
+                excluded=len(excluded_abstract),
+            )
+        )
         
         # Show summary of exclusion reasons
         if excluded_abstract:
-            print(f"\n[Exclusion Summary]:")
             for paper in excluded_abstract[:5]:  # Show first 5
-                print(f"  • {paper.title[:50]}...")
-                print(f"    {paper.exclusion_reason}")
+                log.debug(
+                    kv(
+                        "prisma.exclusion_summary",
+                        title=paper.title[:50],
+                        reason=paper.exclusion_reason,
+                    )
+                )
             if len(excluded_abstract) > 5:
-                print(f"  ... and {len(excluded_abstract) - 5} more")
+                log.debug(
+                    kv(
+                        "prisma.exclusion_summary_more",
+                        remaining=len(excluded_abstract) - 5,
+                    )
+                )
         
         self.prisma_log.excluded_abstract = excluded_abstract
         
@@ -604,34 +1023,38 @@ Generate search queries now:"""
         return unique_papers
     
     
+    def _load_screening_prompt(self) -> str:
+        """Load and cache the screening system prompt (called once per screening stage)."""
+        if not hasattr(self, '_screening_prompt_cache'):
+            prompt_path = Path("prompts/paper_screening.system.txt")
+            with open(prompt_path, 'r', encoding='utf-8') as f:
+                template = f.read()
+            # paper_screening.system.txt has no format placeholders — append contract context
+            context = (
+                f"\n\nResearch Theme: {self.contract.get('global_theme', '')}\n"
+                f"In Scope:\n"
+                + '\n'.join('- ' + item for item in self.contract.get('in_scope', [])[:5])
+                + f"\nOut of Scope:\n"
+                + '\n'.join('- ' + item for item in self.contract.get('out_of_scope', [])[:5])
+            )
+            self._screening_prompt_cache = template + context
+        return self._screening_prompt_cache
+
     def screen_title_abstract(self, paper: PaperCandidate) -> Tuple[str, str]:
         """
         Screen paper based on title and abstract using LLM.
         Returns: (decision, reason)
         """
+        import json as _json
         from src.llm_client import LLMClient
-        from pathlib import Path
-        
-        # Load system prompt from file
-        prompt_path = Path("prompts/paper_screening.system.txt")
-        with open(prompt_path, 'r', encoding='utf-8') as f:
-            system_prompt_template = f.read()
-        
-        # Format the template with contract data
-        system_prompt = system_prompt_template.format(
-            global_theme=self.contract.get('global_theme', ''),
-            in_scope=chr(10).join('- ' + item for item in self.contract.get('in_scope', [])[:5]),
-            out_of_scope=chr(10).join('- ' + item for item in self.contract.get('out_of_scope', [])[:5])
+
+        system_prompt = self._load_screening_prompt()
+
+        abstract_preview = (
+            (paper.abstract[:300] + "...") if paper.abstract and len(paper.abstract) > 300
+            else (paper.abstract or "[No abstract available]")
         )
 
-        # Handle None or missing abstract
-        if paper.abstract and len(paper.abstract) > 300:
-            abstract_preview = paper.abstract[:300] + "..."
-        elif paper.abstract:
-            abstract_preview = paper.abstract
-        else:
-            abstract_preview = "[No abstract available]"
-        
         user_prompt = f"""Title: {paper.title}
 
 Abstract: {abstract_preview}
@@ -639,24 +1062,45 @@ Abstract: {abstract_preview}
 Venue: {paper.venue}
 Year: {paper.year}
 
-Decision:"""
+Return a JSON decision object."""
 
         try:
             client = LLMClient(timeout=30)
-            response = client.call(system_prompt, user_prompt).strip()
-            
-            if response.startswith("INCLUDE") or "include" in response.lower()[:20]:
-                return ("include", "")
-            else:
-                # Extract reason
+            response = client.call(system_prompt, user_prompt)
+            if response.startswith("__LLM_FAILURE__"):
+                raise RuntimeError(response)
+            response = response.strip()
+
+            # The prompt requests JSON; parse it
+            try:
+                obj = _json.loads(response)
+                decision = str(obj.get("decision", "")).lower()
+                reasons = obj.get("reasons", [])
+                reason_str = "; ".join(reasons) if isinstance(reasons, list) else str(reasons)
+                if decision == "include":
+                    return ("include", "")
+                elif decision == "uncertain":
+                    # Be conservative: include uncertain papers
+                    return ("include", "")
+                else:
+                    return ("exclude", reason_str or "Not relevant to research theme")
+            except (_json.JSONDecodeError, AttributeError):
+                # Fallback: plain-text heuristic
+                lower = response.lower()
+                if lower.startswith("include") or '"decision": "include"' in lower:
+                    return ("include", "")
                 reason = response.replace("EXCLUDE:", "").replace("EXCLUDE", "").strip()
-                if not reason:
-                    reason = "Not relevant to research theme"
-                return ("exclude", reason)
-        
+                return ("exclude", reason or "Not relevant to research theme")
+
         except Exception as e:
-            # If LLM fails, be conservative and include
-            print(f"      ⚠️  Screening failed for '{paper.title[:50]}...': {e}")
+            log.warning(
+                kv(
+                    "prisma.screening_failed",
+                    title=paper.title[:50],
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+            )
             return ("include", "LLM screening unavailable")
     
     
@@ -666,11 +1110,9 @@ Decision:"""
         """
         PRISMA Stage 3: Assess eligibility with quality criteria.
         """
-        print("\n" + "="*80)
-        print("STAGE 3: ELIGIBILITY")
-        print("="*80)
+        log.info(kv("prisma.stage", stage="eligibility"))
         
-        print(f"\n[Quality Assessment]: {len(papers)} papers")
+        log.info(kv("prisma.quality_assessment", papers=len(papers)))
         
         eligible = []
         excluded_full_text = []
@@ -699,9 +1141,13 @@ Decision:"""
                 paper.status = "excluded"
                 excluded_full_text.append(paper)
         
-        print(f"\n[Results]:")
-        print(f"  ✓ Eligible: {len(eligible)}")
-        print(f"  ✗ Excluded: {len(excluded_full_text)}")
+        log.info(
+            kv(
+                "prisma.eligibility_results",
+                eligible=len(eligible),
+                excluded=len(excluded_full_text),
+            )
+        )
         
         # Log exclusion reasons
         self.log_exclusion_reasons(excluded_full_text)
@@ -781,9 +1227,8 @@ Decision:"""
             reason_counts[reason] = reason_counts.get(reason, 0) + 1
         
         if reason_counts:
-            print(f"\n[Exclusion Reasons]:")
             for reason, count in sorted(reason_counts.items(), key=lambda x: -x[1])[:5]:
-                print(f"  • {reason}: {count}")
+                log.info(kv("prisma.exclusion_reason", reason=reason, count=count))
     
     
     # ========== STAGE 4: INCLUSION ==========
@@ -792,11 +1237,9 @@ Decision:"""
         """
         PRISMA Stage 4: Download approved papers.
         """
-        print("\n" + "="*80)
-        print("STAGE 4: INCLUSION")
-        print("="*80)
+        log.info(kv("prisma.stage", stage="inclusion"))
         
-        print(f"\n[Downloading]: {len(papers)} papers")
+        log.info(kv("prisma.downloading", papers=len(papers)))
         
         included = []
         failed = []
@@ -808,17 +1251,30 @@ Decision:"""
                 if success:
                     paper.status = "included"
                     included.append(paper)
-                    print(f"  [{i}/{len(papers)}] ✓ {paper.title[:60]}...")
+                    log.info(
+                        kv(
+                            "prisma.downloaded",
+                            index=i,
+                            total=len(papers),
+                            title=paper.title[:60],
+                        )
+                    )
                 else:
                     paper.status = "excluded"
                     paper.exclusion_reason = "PDF download failed"
                     failed.append(paper)
-                    print(f"  [{i}/{len(papers)}] ✗ {paper.title[:60]}...")
+                    log.warning(
+                        kv(
+                            "prisma.download_failed",
+                            index=i,
+                            total=len(papers),
+                            title=paper.title[:60],
+                        )
+                    )
         
-        print(f"\n[Results]:")
-        print(f"  ✓ Successfully included: {len(included)}")
+        log.info(kv("prisma.inclusion_results", included=len(included)))
         if failed:
-            print(f"  ✗ Download failed: {len(failed)}")
+            log.warning(kv("prisma.download_failures", count=len(failed)))
         
         self.prisma_log.total_included = len(included)
         self.prisma_log.included_papers = included
@@ -833,42 +1289,78 @@ Decision:"""
         Returns: success boolean
         """
         if not paper.pdf_url:
-            # Try to construct URL
+            # Try to construct URL from known identifiers
             if paper.arxiv_id:
                 paper.pdf_url = f"https://arxiv.org/pdf/{paper.arxiv_id}.pdf"
-            elif paper.doi:
-                # Try Unpaywall API or Sci-Hub (be careful with legality)
-                pass
             else:
                 return False
-        
-        # Double check pdf_url is not None
+
         if not paper.pdf_url:
             return False
-        
+
         try:
             # Create safe filename
             safe_title = re.sub(r'[^\w\s-]', '', paper.title)[:100]
             safe_title = re.sub(r'[-\s]+', '_', safe_title)
             filename = f"{safe_title}_{paper.year}.pdf"
-            
+
             output_path = Path("papers") / filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            # Download PDF
-            response = requests.get(paper.pdf_url, timeout=60, stream=True)
-            
+
+            # Build request headers — Elsevier requires API key for PDF downloads
+            headers: Dict[str, str] = {}
+            if paper.source == "sciencedirect":
+                api_key = os.getenv("ELSEVIER_API_KEY", "").strip()
+                if api_key:
+                    headers["X-ELS-APIKey"] = api_key
+                    headers["Accept"] = "application/pdf"
+                inst_token = os.getenv("ELSEVIER_INST_TOKEN", "").strip()
+                if inst_token:
+                    headers["X-ELS-Insttoken"] = inst_token
+
+            response = requests.get(
+                paper.pdf_url, headers=headers, timeout=60, stream=True
+            )
+
             if response.status_code == 200:
+                # Verify we actually got a PDF (not an HTML error page)
+                content_type = response.headers.get("Content-Type", "")
+                if "html" in content_type and paper.source == "sciencedirect":
+                    # Elsevier returned an HTML page — article is paywalled
+                    log.warning(
+                        kv(
+                            "prisma.sciencedirect_paywalled",
+                            title=paper.title[:50],
+                        )
+                    )
+                    return False
+
                 with open(output_path, 'wb') as f:
                     for chunk in response.iter_content(chunk_size=8192):
                         f.write(chunk)
-                
+
                 paper.pdf_path = str(output_path)
                 return True
-        
+
+            elif response.status_code == 403 and paper.source == "sciencedirect":
+                log.warning(
+                    kv(
+                        "prisma.sciencedirect_denied",
+                        title=paper.title[:50],
+                        hint="Check institutional access or the ELSEVIER_API_KEY.",
+                    )
+                )
+
         except Exception as e:
-            print(f"      Error downloading: {e}")
-        
+            log.error(
+                kv(
+                    "prisma.download_error",
+                    title=paper.title[:50],
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+            )
+
         return False
     
     
@@ -894,7 +1386,7 @@ Decision:"""
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2)
         
-        print(f"\n✓ Candidates saved: {output_file}")
+        log.info(kv("prisma.candidates_saved", path=output_file))
     
     
     def generate_prisma_report(self) -> Dict:
@@ -902,9 +1394,7 @@ Decision:"""
         Generate comprehensive PRISMA report.
         Returns report dictionary and saves artifacts.
         """
-        print("\n" + "="*80)
-        print("GENERATING PRISMA REPORT")
-        print("="*80)
+        log.info(kv("prisma.report.start"))
         
         report = {
             "identification": {
@@ -954,7 +1444,7 @@ Decision:"""
         with open("artifacts/prisma/prisma_report.json", 'w', encoding='utf-8') as f:
             json.dump(report, f, indent=2)
         
-        print(f"\n✓ PRISMA report saved: artifacts/prisma/prisma_report.json")
+        log.info(kv("prisma.report.saved", path="artifacts/prisma/prisma_report.json"))
         
         # Save excluded papers log
         self.save_excluded_papers()
@@ -1017,7 +1507,12 @@ graph TD
         with open("artifacts/prisma/prisma_flow_diagram.md", 'w', encoding='utf-8') as f:
             f.write(mermaid)
         
-        print(f"✓ PRISMA flow diagram saved: artifacts/prisma/prisma_flow_diagram.md")
+        log.info(
+            kv(
+                "prisma.flow_diagram_saved",
+                path="artifacts/prisma/prisma_flow_diagram.md",
+            )
+        )
         
         return mermaid
     
@@ -1050,4 +1545,9 @@ graph TD
         with open("artifacts/prisma/excluded_papers.json", 'w', encoding='utf-8') as f:
             json.dump(excluded_data, f, indent=2)
         
-        print(f"✓ Excluded papers log saved: artifacts/prisma/excluded_papers.json")
+        log.info(
+            kv(
+                "prisma.excluded_log_saved",
+                path="artifacts/prisma/excluded_papers.json",
+            )
+        )

@@ -30,14 +30,18 @@ Defined in `src/graph/state.py` (`SOAState`).
 Defined in `db/schema.sql`.
 
 Main tables:
-- `runs`
-- `papers`, `paper_aliases`
-- `paper_embeddings`
-- `citations`, `sections`, `claims`, `claim_evidence`
-- `artifacts`
-- `metrics`
-- `benchmark_thresholds`
+- themes: `themes`, `theme_papers`, `paper_candidates`
+- runs: `runs`, `run_nodes`, `run_errors`, `llm_calls`
+- corpus: `papers`, `paper_aliases`, `paper_files`, `paper_embeddings`
+- output: `sections`, `citations`, `claims`, `claim_evidence`
+- quality: `verification_runs`, `rubric_scores`, `repair_iterations`
+- storage: `artifacts`, `metrics`, `paper_processing_cache`
+- `benchmark_thresholds`, `schema_migrations`
+
+Views: `v_run_overview`, `v_run_llm_stats`, `v_claim_grounding`.
 
 Notes:
-- `vector` extension is required (`pgvector`).
-- persistence is optional and controlled by `SOA_DB_DSN`.
+- Citation labels (`P001`, `P002`, ...) live on `theme_papers`, not on `papers`, so each theme numbers its own corpus from `P001`.
+- `vector` extension (`pgvector`) is used when available; runtime falls back to `DOUBLE PRECISION[]` if the extension is missing.
+- Persistence is required at runtime and controlled by `SURGEN_DB_DSN`.
+- `python scripts/reset_database.py --yes` rebuilds everything from `db/schema.sql` (destructive).
