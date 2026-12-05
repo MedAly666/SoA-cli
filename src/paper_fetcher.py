@@ -416,6 +416,20 @@ Generate search queries now:"""
                     tokens.append(word)
             return ' '.join(dict.fromkeys(tokens))
 
+        elif source == 'openalex':
+            # OpenAlex search is keyword/text based; boolean operators are not
+            # reliably honoured, so strip them the same way as Semantic Scholar.
+            tokens = []
+            for phrase in _re.findall(r'"([^"]+)"', query):
+                tokens.append(phrase)
+            remainder = _re.sub(r'"[^"]+"', ' ', query)
+            remainder = _re.sub(r'\b(AND|OR|NOT)\b', ' ', remainder)
+            remainder = _re.sub(r'[()\*]', ' ', remainder)
+            for word in remainder.split():
+                if len(word) > 2:
+                    tokens.append(word)
+            return ' '.join(dict.fromkeys(tokens))
+
         elif source == 'sciencedirect':
             # ScienceDirect supports AND, OR, AND NOT (two words), "phrases", * wildcard.
             # Replace bare NOT with AND NOT.
@@ -437,6 +451,8 @@ Generate search queries now:"""
             return self.search_arxiv(adapted)
         elif source == 'dblp':
             return self.search_dblp(adapted)
+        elif source == 'openalex':
+            return self.search_openalex(adapted)
         elif source == 'sciencedirect':
             return self.search_sciencedirect(adapted)
         else:
@@ -471,7 +487,7 @@ Generate search queries now:"""
                             all_papers.append(paper)
                 
                 elif response.status_code == 429:
-                    log.warning(kv("prisma.rate_limited", source=source, wait_seconds=60))
+                    log.warning(kv("prisma.rate_limited", source="semantic_scholar", wait_seconds=60))
                     time.sleep(60)
                 
                 # Be nice to the API
@@ -481,7 +497,7 @@ Generate search queries now:"""
                 log.error(
                     kv(
                         "prisma.query_failed",
-                        source=source,
+                        source="semantic_scholar",
                         query=query,
                         error_type=type(e).__name__,
                         error=str(e),
@@ -536,7 +552,7 @@ Generate search queries now:"""
             log.error(
                 kv(
                     "prisma.parse_failed",
-                    source=source,
+                    source="semantic_scholar",
                     error_type=type(e).__name__,
                     error=str(e),
                 )
@@ -544,6 +560,103 @@ Generate search queries now:"""
             return None
     
     
+    def search_openalex(self, queries: List[str]) -> List[PaperCandidate]:
+        """Search OpenAlex (broad, citation-weighted coverage)."""
+        base_url = "https://api.openalex.org/works"
+        all_papers: list[PaperCandidate] = []
+
+        for query in queries:
+            try:
+                params = {
+                    "search": query,
+                    "filter": f"from_publication_date:{self.min_year}-01-01",
+                    "per-page": min(100, self.max_papers),
+                    "sort": "cited_by_count:desc",
+                }
+                response = requests.get(
+                    base_url,
+                    params=params,
+                    timeout=30,
+                    headers={"User-Agent": "SurGen/1.0 (mailto:surgen@example.org)"},
+                )
+                if response.status_code == 200:
+                    for item in (response.json().get("results") or []):
+                        paper = self._parse_openalex_item(item)
+                        if paper:
+                            all_papers.append(paper)
+                elif response.status_code == 429:
+                    log.warning(kv("prisma.rate_limited", source="openalex", wait_seconds=30))
+                    time.sleep(30)
+                time.sleep(0.5)
+            except Exception as e:
+                log.error(
+                    kv(
+                        "prisma.query_failed",
+                        source="openalex",
+                        query=query,
+                        error_type=type(e).__name__,
+                        error=str(e),
+                    )
+                )
+
+        return all_papers
+
+
+    def _parse_openalex_item(self, item: Dict) -> Optional[PaperCandidate]:
+        """Parse an OpenAlex work into a PaperCandidate."""
+        try:
+            if not item.get("title"):
+                return None
+            authors = [
+                (authorship.get("author") or {}).get("display_name", "")
+                for authorship in item.get("authorships") or []
+            ]
+            location = item.get("primary_location") or {}
+            source_info = location.get("source") or {}
+            venue = source_info.get("display_name") or "Unknown"
+            doi = str(item.get("doi") or "").replace("https://doi.org/", "") or None
+            open_access = item.get("open_access") or {}
+            pdf_url = open_access.get("oa_url") or None
+
+            paper = PaperCandidate(
+                title=str(item.get("title")),
+                authors=[name for name in authors if name] or ["Unknown"],
+                year=int(item.get("publication_year") or 0),
+                venue=venue,
+                abstract=self._openalex_abstract(item.get("abstract_inverted_index")),
+                doi=doi,
+                citation_count=int(item.get("cited_by_count") or 0),
+                publication_type="unknown",
+                source="openalex",
+                open_access=bool(open_access.get("is_oa")),
+            )
+            paper.pdf_url = pdf_url
+            return paper
+        except Exception as e:
+            log.error(
+                kv(
+                    "prisma.parse_failed",
+                    source="openalex",
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+            )
+            return None
+
+
+    @staticmethod
+    def _openalex_abstract(inverted: Optional[Dict]) -> str:
+        """Reconstruct plain text from OpenAlex's inverted abstract index."""
+        if not isinstance(inverted, dict):
+            return ""
+        positions: list[tuple[int, str]] = []
+        for word, indexes in inverted.items():
+            for position in indexes or []:
+                positions.append((int(position), word))
+        positions.sort()
+        return " ".join(word for _, word in positions)
+
+
     def search_arxiv(self, queries: List[str]) -> List[PaperCandidate]:
         """Search arXiv API."""
         base_url = "http://export.arxiv.org/api/query"

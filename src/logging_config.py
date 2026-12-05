@@ -383,7 +383,11 @@ def with_log_context(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Callabl
     ctx = copy_log_context()
 
     def runner(*inner_args: Any, **inner_kwargs: Any) -> T:
-        return ctx.run(fn, *inner_args, **inner_kwargs)
+        # ``Context`` objects cannot be entered by two threads at once, and the
+        # same runner may be submitted for several items in parallel. Copy the
+        # eager snapshot per invocation so each worker gets an independent,
+        # still-parent-derived context.
+        return ctx.copy().run(fn, *inner_args, **inner_kwargs)
 
     return runner
 

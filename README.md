@@ -186,12 +186,18 @@ python surgen.py
 ```bash
 # Search for papers automatically
 python surgen.py --search-papers
+# Optional: deterministic first pass (year floor, required/excluded terms)
+python scripts/screen_papers.py --min-year 2022 --require "survey" --dry-run
 # Review candidates in paper_candidates.json
 # Edit 'status' field: 'approved' or 'rejected'
 python surgen.py --download-papers
 # Run pipeline
 python surgen.py
 ```
+
+`--download-papers` only downloads records a human marked `approved`. Passing
+`--approve-all` also accepts records still marked `pending`/`candidate` and logs
+a warning for each batch it auto-approves.
 
 ### 3. Configure for Your Needs
 
@@ -616,6 +622,7 @@ The pipeline logs to stdout/stderr; there is no file logger and `DEBUG` is not w
 - **[Schemas](docs/SCHEMAS.md)**: LangGraph state and PostgreSQL schema
 - **[Database Integration](docs/DATABASE_INTEGRATION.md)**: Tables, queries, and persistence behavior
 - **[Paper Fetcher Guide](docs/PAPER_FETCHER_GUIDE.md)**: Automatic paper search
+- **[Roadmap](docs/ROADMAP.md)**: Shipped quality gates and deferred work
 
 ## 🤝 Contributing
 

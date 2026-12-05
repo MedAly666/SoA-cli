@@ -55,8 +55,14 @@ class SOAState(TypedDict):
     # ===== VERIFICATION & REPAIR =====
     verification_results: Optional[list[dict]]  # Hallucination violations
     verification_passed: bool  # True if no violations found
+    verification_attempts: int  # Verifier passes executed (1 + repair iterations)
     hallucination_report: dict  # Verifier report payload (default {})
     repair_iteration: int  # Current repair attempt (0-indexed)
+
+    # ===== DELIVERY =====
+    delivery_status: str  # verified | unverified | unverified_repair_exhausted
+    strict_delivery: bool  # Refuse to overwrite a verified deliverable
+    qa_report: dict  # Deterministic output-QA report (numbering, dedupe, refs)
 
     # ===== TIMING =====
     pipeline_start_time: float  # Epoch seconds at pipeline start (default 0.0)

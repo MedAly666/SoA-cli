@@ -903,24 +903,61 @@ def _load_theme_metadata(theme_slug: str | None = None) -> dict[str, dict[str, s
 
                 cur.execute(
                     """
-                    SELECT tp.canonical_paper_id, p.title, p.authors, p.year, p.venue
+                    SELECT tp.canonical_paper_id, p.title, p.authors, p.year, p.venue, p.doi,
+                           COALESCE(pf.pdf_path, '')
                     FROM theme_papers tp
                     JOIN papers p ON p.paper_pk = tp.paper_pk
+                    LEFT JOIN LATERAL (
+                        SELECT pdf_path FROM paper_files
+                        WHERE paper_pk = p.paper_pk AND is_current
+                        ORDER BY created_at DESC LIMIT 1
+                    ) pf ON TRUE
                     WHERE tp.theme_id = %s::uuid AND tp.is_active
                     ORDER BY tp.canonical_paper_id
                     """,
                     (theme_id,),
                 )
-                for label, title, authors, year, venue in cur.fetchall():
+                rows = cur.fetchall()
+                for row in rows:
+                    label, title, authors, year, venue, doi, pdf_path = row
                     label = str(label)
+                    title_text = str(title or label)
                     venue_text = str(venue or "").strip()
+                    author_text = _authors_text(authors)
+                    doi_text = str(doi or "").strip()
+
+                    # Backfill missing fields from Crossref/arXiv/S2 so a paper
+                    # whose DB row predates DOI capture still gets a usable
+                    # entry instead of author={Unknown}, year={n.d.}.
+                    if (not author_text or year is None or not venue_text) and title_text:
+                        try:
+                            from src.paper_metadata import enrich_metadata, extract_arxiv_id
+
+                            extra = enrich_metadata(
+                                title=title_text,
+                                doi=doi_text or None,
+                                arxiv_id=extract_arxiv_id(str(pdf_path or "")),
+                            )
+                        except Exception:
+                            extra = {}
+                        if extra:
+                            if not author_text and extra.get("authors"):
+                                author_text = _authors_text(extra.get("authors"))
+                            if year is None and extra.get("year"):
+                                year = extra.get("year")
+                            if not venue_text and extra.get("venue"):
+                                venue_text = str(extra["venue"])
+                            if not doi_text and extra.get("doi"):
+                                doi_text = str(extra["doi"])
+
                     entries[_safe_bib_id(label)] = {
                         "id": _safe_bib_id(label),
-                        "title": str(title or label),
-                        "author": _authors_text(authors) or "Unknown",
+                        "title": title_text,
+                        "author": author_text or "Unknown",
                         "year": str(year) if year is not None else "n.d.",
                         "howpublished": venue_text or "Unspecified",
                         "venue": venue_text,
+                        "doi": doi_text,
                     }
         if entries:
             print(f"[converter] Loaded {len(entries)} bibliography entries from theme '{resolved_slug}'")
@@ -963,13 +1000,15 @@ def build_bibtex(ids: Iterable[str], meta: dict[str, dict[str, str]] | None = No
 
         entry_type, venue_field = _bib_entry_type(m)
         venue_value = str(m.get("venue") or m.get("howpublished") or "Unspecified")
+        doi = str(m.get("doi") or "").strip()
 
         lines.extend([
             f"@{entry_type}{{{m['id']},",
             f"  title = {{{_bibtex_escape(m['title'])}}},",
             f"  author = {{{_bibtex_escape(m['author'])}}},",
             f"  year = {{{_bibtex_escape(m['year'])}}},",
-            f"  {venue_field} = {{{_bibtex_escape(venue_value)}}}",
+            f"  {venue_field} = {{{_bibtex_escape(venue_value)}}},",
+            f"  doi = {{{_bibtex_escape(doi)}}}",
             "}",
             "",
         ])
@@ -1139,8 +1178,10 @@ def main() -> None:
                 cmd.append("-lualatex")
             else:
                 cmd.append("-pdf")
-            cmd.append(str(latex_path))
-            subprocess.run(cmd, check=True)
+            # Run from the .tex directory so latexmk's aux files, log and PDF
+            # all land next to it instead of polluting the repository root.
+            cmd.append(latex_path.name)
+            subprocess.run(cmd, check=True, cwd=str(latex_path.parent))
         print(f"[converter] Wrote LaTeX: {latex_path}")
     except Exception as exc:
         print(f"[converter] ERROR: {exc}", file=sys.stderr)

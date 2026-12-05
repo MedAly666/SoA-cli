@@ -219,7 +219,8 @@ def create_initial_state(
     existing_reader: Optional[dict] = None,
     existing_extracted: Optional[dict] = None,
     existing_critic: Optional[dict] = None,
-    prisma_metadata: Optional[dict] = None
+    prisma_metadata: Optional[dict] = None,
+    strict_delivery: bool = False,
 ) -> SOAState:
     """
     Create initial state for the graph.
@@ -272,8 +273,14 @@ def create_initial_state(
         # Verification
         "verification_results": None,
         "verification_passed": False,
+        "verification_attempts": 0,
         "hallucination_report": {},
         "repair_iteration": 0,
+
+        # Delivery
+        "delivery_status": "",
+        "strict_delivery": strict_delivery,
+        "qa_report": {},
 
         # Timing
         "pipeline_start_time": 0.0,
@@ -414,10 +421,25 @@ def _write_run_summary(
             "processed": final_state.get("processed_papers", 0),
             "total": final_state.get("total_papers", 0),
         },
+        "corpus": {
+            "min_papers": final_state.get("corpus_min_papers"),
+            "too_small": bool(
+                final_state.get("corpus_min_papers")
+                and 0
+                < int(final_state.get("total_papers", 0) or 0)
+                < int(final_state.get("corpus_min_papers") or 0)
+            ),
+        },
         "verification_passed": bool(final_state.get("verification_passed")),
+        "verification_attempts": final_state.get("verification_attempts", 0),
         "repair": {
             "iterations": final_state.get("repair_iteration", 0),
             "max_iterations": final_state.get("max_repair_iterations", 0),
+        },
+        "delivery": {
+            "status": final_state.get("delivery_status") or "",
+            "strict": bool(final_state.get("strict_delivery")),
+            "qa": final_state.get("qa_report") or {},
         },
         "timings_seconds": {
             stage: round(float(duration), 2)
@@ -490,7 +512,9 @@ def run_pipeline(
     max_repair: int = 3,
     thread_id: str = "default",
     resume: bool = False,
-    output_format: str = "markdown"
+    output_format: str = "markdown",
+    strict_delivery: bool = False,
+    min_papers: int = 12,
 ) -> dict:
     """
     Run the complete SOA pipeline with LangGraph.
@@ -507,7 +531,8 @@ def run_pipeline(
     """
     
     log.info(kv("pipeline.start", papers_dir=papers_dir, max_repair=max_repair,
-                thread_id=thread_id, resume=resume, output_format=output_format))
+                thread_id=thread_id, resume=resume, output_format=output_format,
+                strict_delivery=strict_delivery))
 
     all_paper_paths = load_paper_paths(papers_dir, allow_empty=True)
 
@@ -534,6 +559,15 @@ def run_pipeline(
             sys.exit(1)
 
     log.info(kv("papers.discovered", count=len(all_paper_paths), papers_dir=papers_dir))
+    if 0 < len(all_paper_paths) < min_papers:
+        log.warning(
+            kv(
+                "corpus.too_small",
+                found=len(all_paper_paths),
+                min_papers=min_papers,
+                hint="The survey will read as a comparative review; run --search-papers or add PDFs.",
+            )
+        )
 
     # Enforce DB-first operation for all intermediate artifacts.
     store = PostgresStore()
@@ -576,7 +610,8 @@ def run_pipeline(
             existing_reader,
             existing_extracted,
             existing_critic,
-            prisma_metadata
+            prisma_metadata,
+            strict_delivery,
         )
         initial_state["pipeline_start_time"] = time.time()
         initial_state["stage_start_times"] = {}
@@ -584,6 +619,7 @@ def run_pipeline(
         initial_state["total_wall_clock_seconds"] = 0.0
         initial_state["db_run_id"] = store.ensure_run(topic=db_topic, theme_id=db_theme_id)
         initial_state["db_theme_id"] = db_theme_id
+        initial_state["corpus_min_papers"] = min_papers
     else:
         log.info(kv("state.resume_requested", thread_id=thread_id))
         resumed = _load_checkpoint_state(thread_id)
@@ -600,6 +636,7 @@ def run_pipeline(
                 existing_extracted,
                 existing_critic,
                 prisma_metadata,
+                strict_delivery,
             )
             initial_state["pipeline_start_time"] = time.time()
             initial_state["stage_start_times"] = {}
@@ -607,6 +644,7 @@ def run_pipeline(
             initial_state["total_wall_clock_seconds"] = 0.0
             initial_state["db_run_id"] = store.ensure_run(topic=db_topic, theme_id=db_theme_id)
         initial_state["db_theme_id"] = db_theme_id
+        initial_state["corpus_min_papers"] = min_papers
 
     _install_db_llm_sink(store, str(initial_state.get("db_run_id") or ""))
 
@@ -660,6 +698,7 @@ def run_pipeline(
             errors=len(errors),
             verification="passed" if verified else "failed",
             repair_iterations=f"{repair_iter}/{max_repair}",
+            delivery_status=final_state.get("delivery_status") or "",
             wall_clock_seconds=final_state.get("total_wall_clock_seconds"),
         )
     )
@@ -672,8 +711,16 @@ def run_pipeline(
         log.info(kv("export.start"))
         markdown_path = Path("output") / "survey.md"
         if not markdown_path.exists():
-            markdown_path.parent.mkdir(parents=True, exist_ok=True)
-            markdown_path.write_text(str(soa_draft), encoding="utf-8")
+            from src.graph.nodes import _write_final_survey
+
+            markdown_path, qa_report = _write_final_survey(final_state, str(soa_draft))
+            log.info(
+                kv(
+                    "export.fallback_qa",
+                    path=str(markdown_path),
+                    status=qa_report.get("delivery_status"),
+                )
+            )
         chars = len(str(soa_draft))
         log.info(kv("export.complete", path=str(markdown_path), chars=chars))
 
@@ -732,7 +779,7 @@ def search_papers_command(auto_download: bool = False):
 
     # Load paper fetcher configuration from environment
     config = {
-        'sources': os.getenv('PAPER_SOURCES', 'semantic_scholar,arxiv').split(','),
+        'sources': os.getenv('PAPER_SOURCES', 'semantic_scholar,openalex,arxiv').split(','),
         'max_papers': int(os.getenv('PAPER_MAX_RESULTS', '50')),
         'min_year': int(os.getenv('PAPER_MIN_YEAR', '2015')),
         'min_citations': int(os.getenv('PAPER_MIN_CITATIONS', '10')),
@@ -759,11 +806,15 @@ def search_papers_command(auto_download: bool = False):
     return report
 
 
-def download_papers_command():
-    """Download approved papers from candidates file."""
+def download_papers_command(auto_approve: bool = False):
+    """Download approved papers from candidates file.
+
+    ``auto_approve`` is the explicit human-in-the-loop override: without it the
+    command only downloads candidates a human marked ``approved``.
+    """
     from src.paper_fetcher import PRISMAPaperFetcher, PaperCandidate
     
-    log.info(kv("paper_download.start"))
+    log.info(kv("paper_download.start", auto_approve=auto_approve))
 
     candidates_file = "paper_candidates.json"
 
@@ -785,6 +836,17 @@ def download_papers_command():
 
     # Filter approved papers
     approved = [c for c in candidates if c.get('status') == 'approved']
+    if auto_approve:
+        unscreened = [c for c in candidates if c.get('status') in {'pending', 'candidate'}]
+        if unscreened:
+            approved.extend(unscreened)
+            log.warning(
+                kv(
+                    "paper_download.auto_approved",
+                    count=len(unscreened),
+                    hint="--approve-all overrides human screening.",
+                )
+            )
 
     if not approved:
         log.warning(
@@ -967,6 +1029,14 @@ def main():
         action="store_true",
         help="Generate PRISMA flow diagram report from paper_candidates.json",
     )
+    parser.add_argument(
+        "--approve-all",
+        action="store_true",
+        help=(
+            "With --download-papers, treat every unscreened candidate as approved. "
+            "Only use when you accept the PRISMA screening trade-off."
+        ),
+    )
 
     # Main pipeline arguments
     parser.add_argument(
@@ -980,6 +1050,12 @@ def main():
         type=int,
         default=3,
         help="Maximum repair iterations (default: 3)",
+    )
+    parser.add_argument(
+        "--min-papers",
+        type=int,
+        default=int(os.getenv("SURGEN_MIN_PAPERS", "12")),
+        help="Warn when the corpus has fewer than this many papers (default: 12).",
     )
     parser.add_argument(
         "--thread-id",
@@ -1010,6 +1086,14 @@ def main():
         choices=["markdown"],
         help="Output format (markdown only in DB-first mode).",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "Fail closed when verification fails: keep a previously delivered "
+            "output/survey.md, write output/survey.unverified.md, and exit 2."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -1030,6 +1114,8 @@ def main():
             clean=args.clean,
             clusters=args.clusters,
             output_format=args.format,
+            strict=args.strict,
+            min_papers=args.min_papers,
         )
     )
 
@@ -1040,7 +1126,7 @@ def main():
         return
 
     if args.download_papers:
-        download_papers_command()
+        download_papers_command(auto_approve=args.approve_all)
         return
 
     if args.prisma_report:
@@ -1073,12 +1159,14 @@ def main():
         clear_artifacts()
 
     try:
-        run_pipeline(
+        final_state = run_pipeline(
             papers_dir=args.papers,
             max_repair=args.max_repair,
             thread_id=args.thread_id,
             resume=args.resume,
             output_format=args.format,
+            strict_delivery=args.strict,
+            min_papers=args.min_papers,
         )
     except Exception as e:
         log.exception(
@@ -1087,6 +1175,11 @@ def main():
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+    delivery_status = str((final_state or {}).get("delivery_status") or "")
+    if args.strict and delivery_status != "verified":
+        log.error(kv("delivery.failed_closed", status=delivery_status or "unknown"))
+        sys.exit(2)
 
 
 if __name__ == "__main__":

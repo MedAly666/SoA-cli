@@ -12,6 +12,26 @@ python surgen.py --papers papers --max-repair 3 --format markdown
 python surgen.py --clean
 ```
 
+## Fail Closed on Failed Verification
+
+```bash
+python surgen.py --strict   # keep output/survey.md, write survey.unverified.md, exit 2
+```
+
+## Warn on a Thin Corpus
+
+```bash
+python surgen.py --min-papers 12   # logs corpus.too_small below this count
+```
+
+## Screen Candidates Deterministically
+
+```bash
+python scripts/screen_papers.py --min-year 2022 --require "survey" --dry-run
+python surgen.py --download-papers                 # human-approved only
+python surgen.py --download-papers --approve-all   # explicit override
+```
+
 ## Force Cluster Count
 
 ```bash

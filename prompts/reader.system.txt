@@ -40,6 +40,7 @@ Output schema (strict JSON object)
   "authors": ["string"],
   "publication_venue": "string or null",
   "year": 2023,
+  "doi": "string or null",
   "thematic_relevance": 0.0,
   "abstract": "string",
   "sections": {
@@ -67,6 +68,7 @@ Field rules
 - title and authors must be copied from the paper; use "" and [] only when genuinely absent.
 - year is an integer or null. Do not use the preprint year when a venue year is stated.
 - publication_venue is the full venue name, not an abbreviation.
+- doi is the bare DOI (for example 10.1145/1234567), or null when absent. Never invent one.
 - thematic_relevance is 0.0-1.0. The reader stage does not receive the thematic contract, so use 0.5 unless a theme is explicit in the input; the extractor stage scores relevance against the contract.
 - abstract is a faithful 100-200 word condensation of the paper's own abstract, not a new summary.
 - Use "" for a missing section, never null.

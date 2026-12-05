@@ -45,6 +45,8 @@ from storage import PostgresStore, CitationMapEntry
 from storage.blob_store import BlobStore
 from src.diagram_utils import convert_ascii_trees_to_mermaid
 from src.llm_client import LLMClient
+from src.output_qa import apply_output_qa, citation_density
+from src.paper_metadata import merge_bibliographic
 from src.logging_config import capture_output
 from src.logging_config import get_logger
 from src.logging_config import kv
@@ -225,6 +227,113 @@ def _write_survey_markdown(text: str) -> Path:
     survey_md = soa_dir / "survey.md"
     survey_md.write_text(convert_ascii_trees_to_mermaid(text), encoding="utf-8")
     return survey_md
+
+
+def _write_draft_staging(text: str) -> Path:
+    """Keep intermediate writer/repair drafts out of the delivered file.
+
+    ``output/survey.md`` is only written by ``_write_final_survey`` after the
+    verifier has run, so a crashed or unverified stage can never silently replace
+    a previously delivered survey.
+    """
+    staging = Path("logs") / "debug" / "draft.md"
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    staging.write_text(convert_ascii_trees_to_mermaid(text), encoding="utf-8")
+    return staging
+
+
+def _reference_metadata(state: SOAState) -> dict[str, dict]:
+    """Build canonical-label bibliography metadata for the References section."""
+    citation_map = state.get("citation_map") or {}
+    facts = state.get("extracted_facts") or {}
+    by_source: dict[str, dict] = {}
+    for pid, pdata in facts.items():
+        if isinstance(pdata, dict):
+            source = str(pdata.get("paper_id") or pid)
+            by_source[source] = pdata
+
+    meta: dict[str, dict] = {}
+    for canonical, source in citation_map.items():
+        pdata = by_source.get(str(source)) or facts.get(str(source)) or {}
+        if not isinstance(pdata, dict):
+            pdata = {}
+        meta[str(canonical)] = {
+            "title": pdata.get("title"),
+            "authors": pdata.get("authors") or [],
+            "year": pdata.get("year"),
+            "venue": pdata.get("venue") or pdata.get("journal"),
+            "doi": pdata.get("doi"),
+        }
+    return meta
+
+
+def _delivery_status(state: SOAState) -> str:
+    """Classify the draft before it is written as the deliverable."""
+    if state.get("verification_passed"):
+        return "verified"
+    iteration = int(state.get("repair_iteration") or 0)
+    max_iterations = int(state.get("max_repair_iterations") or 0)
+    if max_iterations and iteration >= max_iterations:
+        return "unverified_repair_exhausted"
+    return "unverified"
+
+
+def _delivery_banner(state: SOAState, status: str) -> str:
+    """Visible warning that the deliverable did not pass verification."""
+    violations = len(state.get("verification_results") or [])
+    iterations = int(state.get("repair_iteration") or 0)
+    max_iterations = int(state.get("max_repair_iterations") or 0)
+    reason = {
+        "unverified_repair_exhausted": "repair budget exhausted",
+        "unverified": "verification did not complete",
+    }.get(status, status)
+    return (
+        f"> **Delivery status: UNVERIFIED — {reason}.** "
+        f"Verifier reported {violations} violation(s) after {iterations}/{max_iterations} "
+        "repair iteration(s). Treat claims and citations as unreviewed; see "
+        "`logs/run_summary.json` for the full verification report.\n\n"
+    )
+
+
+def _write_final_survey(state: SOAState, draft: str) -> tuple[Path, dict]:
+    """Apply deterministic output QA, then deliver with a fail-closed policy.
+
+    Policy:
+    - verified -> write ``output/survey.md``.
+    - unverified + strict -> write ``output/survey.unverified.md`` only, so a
+      previously delivered survey is never clobbered.
+    - unverified + default -> write ``output/survey.md`` with a visible
+      UNVERIFIED banner and keep the previous survey as
+      ``output/survey.previous.md``.
+    """
+    meta = _reference_metadata(state)
+    text, qa = apply_output_qa(draft, meta)
+    status = state.get("delivery_status") or _delivery_status(state)
+    soa_dir = _soa_output_dir()
+    soa_dir.mkdir(parents=True, exist_ok=True)
+    canonical = soa_dir / "survey.md"
+    unverified = soa_dir / "survey.unverified.md"
+    previous = soa_dir / "survey.previous.md"
+    rendered = convert_ascii_trees_to_mermaid(text)
+
+    if status == "verified":
+        canonical.write_text(rendered, encoding="utf-8")
+        if unverified.exists():
+            unverified.unlink()
+        path = canonical
+    elif bool(state.get("strict_delivery")):
+        unverified.write_text(rendered, encoding="utf-8")
+        path = unverified
+    else:
+        if canonical.exists():
+            previous.write_text(canonical.read_text(encoding="utf-8"), encoding="utf-8")
+        canonical.write_text(_delivery_banner(state, status) + rendered, encoding="utf-8")
+        path = canonical
+
+    report = qa.as_dict()
+    report["delivery_status"] = status
+    report["path"] = str(path)
+    return path, report
 
 
 def _count_citations_in_text(text: str) -> int:
@@ -741,11 +850,19 @@ def _validate_writer_output(markdown_text: str, allowed_ids: set[str]) -> tuple[
     if headings < 6:
         reasons.append(f"INSUFFICIENT_HEADINGS:{headings}")
 
-    paragraphs = [p for p in re.split(r"\n\s*\n", markdown_text) if p.strip()]
-    cited_paragraphs = [p for p in paragraphs if _count_citations_in_text(p) > 0]
-    ratio = (len(cited_paragraphs) / len(paragraphs)) if paragraphs else 0.0
+    ratio, cited_count, prose_count = citation_density(markdown_text)
     if ratio < 0.60:
         reasons.append(f"LOW_CITATION_DENSITY:{ratio:.2f}")
+    elif ratio < 0.75:
+        log.warning(
+            kv(
+                "writer.citation_density_below_target",
+                ratio=round(ratio, 3),
+                cited=cited_count,
+                prose=prose_count,
+                target=0.75,
+            )
+        )
 
     used_ids = _extract_markdown_citation_ids(markdown_text)
     invalid_ids = sorted([cid for cid in used_ids if cid not in allowed_ids])
@@ -758,8 +875,8 @@ def _validate_writer_output(markdown_text: str, allowed_ids: set[str]) -> tuple[
 
     stats = {
         "headings": headings,
-        "paragraphs": len(paragraphs),
-        "cited_paragraphs": len(cited_paragraphs),
+        "paragraphs": prose_count,
+        "cited_paragraphs": cited_count,
         "invalid_ids": len(invalid_ids),
         "unknown_placeholders": unknown_placeholders,
     }
@@ -2335,6 +2452,7 @@ def extractor_map_node(state: SOAState) -> dict:
                     cached_output = store.get_cached_output(paper_pk, content_hash, "extractor")
                     if cached_output:
                         cached_output.pop("_cache_metadata", {})
+                        cached_output = merge_bibliographic(cached_output, paper_data, source_hint=paper_id)
                         log.info(
                             kv("paper.cache_hit", stage="extractor", paper_id=paper_id)
                         )
@@ -2353,6 +2471,9 @@ def extractor_map_node(state: SOAState) -> dict:
             
             result = _parse_llm_object(output_text, context="extractor")
             result["paper_id"] = paper_id
+            # Backfill title/authors/year/venue/doi from the reader record and,
+            # when still missing, from a bibliographic lookup.
+            result = merge_bibliographic(result, paper_data, source_hint=paper_id)
             
             # Save to cache
             if store.enabled and paper_pk:
@@ -3596,7 +3717,7 @@ def writer_node(state: SOAState) -> dict:
             )
 
         # Save final markdown output (only file artifact kept by design).
-        _write_survey_markdown(output_text)
+        _write_draft_staging(output_text)
 
         # Keep final survey markdown as the only file artifact by design.
         if not db_run_id_current:
@@ -4071,6 +4192,7 @@ def verifier_node(state: SOAState) -> dict:
     return {
         "verification_results": report.get("violations", []),
         "verification_passed": passed,
+        "verification_attempts": int(state.get("repair_iteration") or 0) + 1,
         "hallucination_report": report,
         "pipeline_stage": "verifier_complete" if report.get("status") != "failed" else "verifier_failed",
         "errors": verification_errors,
@@ -4181,7 +4303,7 @@ def repair_node(state: SOAState) -> dict:
             repaired_draft = soa_draft
 
         # Keep canonical markdown path in sync for downstream tooling.
-        _write_survey_markdown(repaired_draft)
+        _write_draft_staging(repaired_draft)
 
         run_id = _ensure_db_run_id(state, topic=str((state.get("thematic_contract") or {}).get("global_theme", "")))
         _persist_db_artifact(
@@ -4272,9 +4394,21 @@ def final_output_node(state: SOAState) -> dict:
             )
         )
 
+    delivery_status = _delivery_status(state)
+    log.info(
+        kv(
+            "delivery.status",
+            status=delivery_status,
+            verification="passed" if state.get("verification_passed") else "failed",
+            repair_iterations=f"{state.get('repair_iteration', 0)}/{state.get('max_repair_iterations', 0)}",
+            strict=bool(state.get("strict_delivery")),
+        )
+    )
+
     return {
         "total_wall_clock_seconds": round(total_seconds, 3),
         "pipeline_stage": "final_output_complete",
+        "delivery_status": delivery_status,
         "errors": [],
     }
 
@@ -4293,6 +4427,14 @@ def figures_generator_node(state: SOAState) -> dict:
 
     if not synthesis:
         log.info("No synthesis available, skipping figure generation")
+        if soa_draft.strip():
+            _, qa_report = _write_final_survey(state, soa_draft)
+            return {
+                "pipeline_stage": "figures_generator_skipped",
+                "delivery_status": str(qa_report.get("delivery_status") or ""),
+                "qa_report": qa_report,
+                "errors": [],
+            }
         return {"pipeline_stage": "figures_generator_skipped", "errors": []}
 
     if not soa_draft.strip():
@@ -4375,15 +4517,27 @@ def figures_generator_node(state: SOAState) -> dict:
                 else:
                     updated_draft += "\n\n" + markdown_block
 
-        soa_dir = _soa_output_dir()
-        soa_dir.mkdir(parents=True, exist_ok=True)
-        _write_survey_markdown(updated_draft)
+        path, qa_report = _write_final_survey(state, updated_draft)
+        status = str(qa_report.get("delivery_status") or "")
+        if status == "verified":
+            log.info(kv("delivery.written", path=str(path), status=status))
+        else:
+            log.warning(
+                kv(
+                    "delivery.unverified",
+                    path=str(path),
+                    status=status,
+                    strict=bool(state.get("strict_delivery")),
+                )
+            )
 
         log.info(kv("figures.embedded", figures=len(figures)))
         return {
             "soa_draft": updated_draft,
             "db_run_id": run_id,
             "pipeline_stage": "figures_generator_complete",
+            "delivery_status": status,
+            "qa_report": qa_report,
             "errors": [],
         }
 
@@ -4418,14 +4572,14 @@ def figures_generator_node(state: SOAState) -> dict:
                 {"figure_count": len(figures), "figures": figures, "fallback": True},
                 stage_name="figures_generator",
             )
-            soa_dir = _soa_output_dir()
-            soa_dir.mkdir(parents=True, exist_ok=True)
-            _write_survey_markdown(updated_draft)
+            path, qa_report = _write_final_survey(state, updated_draft)
             errors.append({"node": "figures_generator", "error": f"fallback_used: {e}"})
             return {
                 "soa_draft": updated_draft,
                 "db_run_id": run_id,
                 "pipeline_stage": "figures_generator_complete",
+                "delivery_status": str(qa_report.get("delivery_status") or ""),
+                "qa_report": qa_report,
                 "errors": errors,
             }
         except Exception as inner:

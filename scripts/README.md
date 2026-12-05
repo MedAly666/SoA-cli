@@ -11,6 +11,7 @@ Flat, `verb_noun.py` naming. Run everything from the repository root.
 | `export_latex.py` | Convert `output/survey.md` to `output/survey.tex` and build `refs.bib` from the theme's papers in PostgreSQL. Wide tables are wrapped or rotated onto landscape pages; taxonomy trees render as Mermaid (or a LaTeX forest tree without `mmdc`). Optional `--compile-pdf`. | No |
 | `run_benchmark.py` | Score `output/survey.md` against the surveyed systems using `logs/run_summary.json` + PostgreSQL. `--skip-run` scores an existing run; `--llm-metrics` opts into paid judge panels. Writes `logs/benchmark/`. | No |
 | `cleanup_outputs.py` | Move stray root stage files to `logs/temp/` and remove obsolete output layouts. Use `--dry-run` first. | **Yes** (with confirmation or `--yes`) |
+| `screen_papers.py` | Deterministic first pass over `paper_candidates.json`: year floor, required/excluded terms, capacity cap. Marks `approved`/`rejected` with `screening_reason`; `--dry-run` reports without writing. | No |
 
 Typical sequence:
 

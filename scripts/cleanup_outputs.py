@@ -38,6 +38,23 @@ KEEP_IN_ROOT = {
     "paper_candidates.json",
 }
 
+# LaTeX build artifacts left in the repository root by an older
+# ``latexmk`` invocation (the exporter now compiles inside ``output/``).
+LATEX_TEMP_PATTERNS = [
+    "*.aux",
+    "*.bbl",
+    "*.blg",
+    "*.fdb_latexmk",
+    "*.fls",
+    "*.xdv",
+    "*.toc",
+    "*.out",
+    "*.nav",
+    "*.snm",
+    "*.synctex.gz",
+    "survey.log",
+]
+
 # Stage payloads that older versions of the pipeline wrote next to surgen.py.
 TEMP_PATTERNS = [
     "extracted_facts*.json",
@@ -53,7 +70,7 @@ TEMP_PATTERNS = [
     "reflector_*.json",
     "rubric_*.json",
     "verifier_*.json",
-]
+] + LATEX_TEMP_PATTERNS
 
 # Obsolete output layouts. The final result is output/survey.md.
 LEGACY_PATHS = [

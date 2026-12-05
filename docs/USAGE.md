@@ -255,7 +255,25 @@ python surgen.py --thread-id my-run-01 --resume
 
 # Custom papers directory
 python surgen.py --papers /path/to/papers
+
+# Fail closed when verification does not pass (exit code 2)
+python surgen.py --strict
+
+# Warn when the corpus has fewer than N papers
+python surgen.py --min-papers 12
 ```
+
+### Delivery Status
+
+Every run records `delivery.status` in `logs/run_summary.json`:
+`verified`, `unverified` (verification incomplete) or
+`unverified_repair_exhausted`.
+
+| Mode | `output/survey.md` | Extra file |
+| --- | --- | --- |
+| Verified | The survey | `survey.unverified.md` removed |
+| Unverified (default) | Survey with an `UNVERIFIED` banner | Prior version kept as `survey.previous.md` |
+| Unverified + `--strict` | Left untouched | Survey written to `survey.unverified.md`; exit 2 |
 
 ### Configuration Tuning
 

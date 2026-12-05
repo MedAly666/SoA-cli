@@ -501,15 +501,25 @@ def citation_stats(markdown_text: str, valid_keys: set[str]) -> dict[str, Any]:
     else:
         f1 = None
 
-    paragraphs = [
-        p.strip()
-        for p in re.split(r"\n\s*\n", re.sub(r"```.*?```", "", markdown_text, flags=re.DOTALL))
-        if p.strip() and not p.lstrip().startswith("#")
-    ]
-    cited_paragraphs = sum(1 for p in paragraphs if re.search(r"\[@[^\]]+\]", p))
-    coverage = (cited_paragraphs / len(paragraphs)) if paragraphs else None
+    try:
+        from src.output_qa import citation_density as _prose_density
+
+        coverage, cited_paragraphs, prose_paragraphs = _prose_density(markdown_text)
+    except Exception:
+        paragraphs = [
+            p.strip()
+            for p in re.split(r"\n\s*\n", re.sub(r"```.*?```", "", markdown_text, flags=re.DOTALL))
+            if p.strip() and not p.lstrip().startswith("#")
+        ]
+        cited_paragraphs = sum(1 for p in paragraphs if re.search(r"\[@[^\]]+\]", p))
+        prose_paragraphs = len(paragraphs)
+        coverage = (cited_paragraphs / prose_paragraphs) if prose_paragraphs else None
+
     words = len(re.findall(r"\b[\w'-]+\b", strip_markdown_to_text(markdown_text)))
-    density = (len(cited) / (words / 1000.0)) if words else None
+    occurrences = len(re.findall(r"\[@[^\]]+\]", markdown_text))
+    occurrences += len(re.findall(r"\\cite[a-zA-Z]*\{[^}]+\}", markdown_text))
+    density = (occurrences / (words / 1000.0)) if words else None
+    distinct_density = (len(cited) / (words / 1000.0)) if words else None
 
     return {
         "cited_keys": sorted(cited),
@@ -519,10 +529,11 @@ def citation_stats(markdown_text: str, valid_keys: set[str]) -> dict[str, Any]:
         "citation_precision": round(precision, 4) if precision is not None else None,
         "citation_recall": round(recall, 4) if recall is not None else None,
         "citation_f1": round(f1, 4) if f1 is not None else None,
-        "paragraphs": len(paragraphs),
+        "paragraphs": prose_paragraphs,
         "cited_paragraphs": cited_paragraphs,
         "citation_coverage": round(coverage, 4) if coverage is not None else None,
         "citations_per_1000_words": round(density, 2) if density is not None else None,
+        "distinct_keys_per_1000_words": round(distinct_density, 2) if distinct_density is not None else None,
         "word_count": words,
     }
 
@@ -626,6 +637,54 @@ def maybe_embedding_match(phrase: str, headings: list[str], threshold: float = 0
         return False
 
 
+_GENERIC_HEADINGS = {
+    "introduction",
+    "background",
+    "related work",
+    "methodology",
+    "methods",
+    "results",
+    "discussion",
+    "conclusion",
+    "conclusions",
+    "limitations",
+    "future work",
+    "references",
+    "appendix",
+    "abstract",
+    "table of contents",
+}
+
+
+def _split_target_phrases(target: str) -> list[str]:
+    """Break a contract sentence into matchable sub-phrases.
+
+    Contracts store full questions (30+ words). Comparing a whole question to a
+    four-word heading always fails, which is why HSR read 0.0. Split on
+    punctuation, em-dashes and coordinating conjunctions so each unit is a
+    compact phrase a heading can actually cover.
+    """
+    parts = re.split(r"[;:?!.\u2014\u2013]|\b(?:and|or|including|such as)\b", target)
+    phrases = [part.strip(" ,-()") for part in parts]
+    phrases = [phrase for phrase in phrases if len(_content_tokens(phrase)) >= 2]
+    return phrases or ([target.strip()] if target.strip() else [])
+
+
+def _heading_covers_target(heading_tokens: set[str], target_tokens: set[str]) -> bool:
+    """True when a heading is *about* the target.
+
+    Reverse coverage (heading inside target) is the meaningful direction for
+    long contract text: a heading "Multi-Agent Orchestration" is covered by a
+    target that mentions multi-agent orchestration.
+    """
+    if len(heading_tokens) < 1 or not target_tokens:
+        return False
+    overlap = heading_tokens & target_tokens
+    if len(overlap) < 2:
+        return False
+    return len(overlap) / len(heading_tokens) >= 0.5
+
+
 def metric_hsr(contract: Optional[dict[str, Any]], markdown_text: str) -> Optional[float]:
     if not isinstance(contract, dict) or not contract:
         warn("HSR skipped: thematic contract missing/invalid")
@@ -635,8 +694,13 @@ def metric_hsr(contract: Optional[dict[str, Any]], markdown_text: str) -> Option
         return None
 
     targets: list[str] = []
-    for key in ("themes", "core_questions", "key_concepts"):
+    for key in ("themes", "key_concepts", "core_questions", "in_scope", "evaluation_focus"):
         targets.extend(_flatten_strings(contract.get(key, [])))
+    if contract.get("global_theme"):
+        targets.append(str(contract["global_theme"]))
+    if not targets:
+        for value in contract.values():
+            targets.extend(_flatten_strings(value))
 
     seen: set[str] = set()
     unique_targets: list[str] = []
@@ -656,13 +720,37 @@ def metric_hsr(contract: Optional[dict[str, Any]], markdown_text: str) -> Option
         return None
 
     headings_l = [h.lower() for h in headings]
+    heading_pairs = [
+        (h.lower().strip(" :"), _content_tokens(h))
+        for h in headings
+        if h.lower().strip(" :") not in _GENERIC_HEADINGS
+    ]
+
     matched = 0
-    for phrase in unique_targets:
-        if any(phrase.lower() in heading for heading in headings_l):
-            matched += 1
-        elif _lexical_heading_match(phrase, headings):
-            matched += 1
-        elif maybe_embedding_match(phrase, headings, threshold=0.6):
+    for target in unique_targets:
+        phrases = _split_target_phrases(target)
+        target_tokens = _content_tokens(target)
+        hit = False
+        for phrase in phrases:
+            phrase_l = phrase.lower()
+            if any(phrase_l in heading for heading in headings_l):
+                hit = True
+                break
+            # A heading that is a subset of the phrase is also a match, but
+            # generic section names are excluded above.
+            if any(
+                tokens and _heading_covers_target(tokens, target_tokens)
+                for _, tokens in heading_pairs
+            ):
+                hit = True
+                break
+            if _lexical_heading_match(phrase, headings, coverage=0.6):
+                hit = True
+                break
+            if maybe_embedding_match(phrase, headings, threshold=0.6):
+                hit = True
+                break
+        if hit:
             matched += 1
 
     return round(matched / len(unique_targets), 4)
@@ -935,6 +1023,7 @@ def evaluate_all_metrics(
             "actual": actual,
             "passed": (not skipped) and _pass(actual, required, lower_is_better=lower),
             "skipped": skipped,
+            "status": "not_run" if skipped else ("pass" if _pass(actual, required, lower_is_better=lower) else "fail"),
             "direction": "<=" if lower else ">=",
         }
 
@@ -944,6 +1033,9 @@ def evaluate_all_metrics(
         "actual": total_claims,
         "passed": (not claims_skipped) and (total_claims or 0) >= int(thresholds["min_checked_claims"]),
         "skipped": claims_skipped,
+        "status": "not_run" if claims_skipped else (
+            "pass" if (total_claims or 0) >= int(thresholds["min_checked_claims"]) else "fail"
+        ),
         "direction": ">=",
     }
 
@@ -952,6 +1044,7 @@ def evaluate_all_metrics(
         for name, payload in threshold_results.items()
         if not payload["skipped"] and not payload["passed"]
     ]
+    not_run = [name for name, payload in threshold_results.items() if payload["skipped"]]
 
     results: dict[str, Any] = {
         "run_id": snapshot.get("run_id") or summary.get("run_id"),
@@ -971,9 +1064,11 @@ def evaluate_all_metrics(
         "citation_f1": citation_details.get("citation_f1"),
         "citation_coverage": citation_details.get("citation_coverage"),
         "citations_per_1000_words": citation_details.get("citations_per_1000_words"),
+        "distinct_keys_per_1000_words": citation_details.get("distinct_keys_per_1000_words"),
         "citation_details": citation_details,
         "word_count": citation_details.get("word_count"),
         "paragraphs": citation_details.get("paragraphs"),
+        "cited_paragraphs": citation_details.get("cited_paragraphs"),
         "rouge_l": rouge_l,
         "hsr": hsr,
         "hallucination_rate": hallucination_rate,
@@ -993,7 +1088,14 @@ def evaluate_all_metrics(
         "thresholds": thresholds,
         "threshold_results": threshold_results,
         "failed_threshold_metrics": failed,
+        "not_run_metrics": not_run,
+        "metric_status": {
+            name: payload["status"] for name, payload in threshold_results.items()
+        },
         "benchmark_passed": not failed,
+        "delivery_status": (summary.get("delivery") or {}).get("status"),
+        "delivery_strict": (summary.get("delivery") or {}).get("strict"),
+        "corpus": summary.get("corpus") or {},
         "cost_note": "Estimated from llm_calls character counts (chars/4) at $0.001 per 1K tokens.",
         "llm_metrics_enabled": llm_metrics,
     }
@@ -1035,6 +1137,8 @@ def build_report(
         "run_summary": {
             "run_id": summary.get("run_id"),
             "verification_passed": summary.get("verification_passed"),
+            "delivery": summary.get("delivery"),
+            "corpus": summary.get("corpus"),
             "errors": summary.get("errors"),
             "llm": summary.get("llm"),
             "timings_seconds": summary.get("timings_seconds"),

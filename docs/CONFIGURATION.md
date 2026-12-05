@@ -51,7 +51,7 @@ Behaviour:
 - API keys and tokens are redacted from all log output.
 - The file log always records `DEBUG` level, even when the console is at `INFO`.
 - Third-party libraries that print to stdout/stderr (model download progress bars, Hugging Face Hub notices, PyTorch CUDA warnings) are captured and re-emitted as structured records via `capture_output()`, so they no longer interleave with the log. Captured stdout lands at `DEBUG` (file log only); captured stderr at `WARNING` (console and file).
-- `output/run_summary.json` contains the machine-readable result of each run: node timings, error counts by node, LLM call statistics, the effective run configuration (model, timeout, `MAX_PDF_CHARS`, worker count), and the verification outcome. LLM statistics are accumulated process-wide, so they survive the short-lived per-prompt clients.
+- `logs/run_summary.json` contains the machine-readable result of each run: node timings, error counts by node, LLM call statistics, the effective run configuration (model, timeout, `MAX_PDF_CHARS`, worker count), corpus size, the delivery/QA report, and the verification outcome. LLM statistics are accumulated process-wide, so they survive the short-lived per-prompt clients.
 
 ### Event catalogue
 
@@ -171,8 +171,15 @@ DB-first runtime behavior:
 
 ## Paper Fetcher (PRISMA flags)
 
-- `PAPER_SOURCES`
+- `PAPER_SOURCES` (default `semantic_scholar,openalex,arxiv`)
 - `PAPER_MAX_RESULTS`
 - `PAPER_MIN_YEAR`
 - `PAPER_MIN_CITATIONS`
 - `PAPER_REQUIRE_WHITELIST`
+- `SURGEN_MIN_PAPERS` (default 12): log `corpus.too_small` below this count.
+
+## Bibliographic Enrichment
+
+- `SURGEN_ENRICH_METADATA` (default true): backfill missing year/DOI/authors
+  from Crossref, arXiv and Semantic Scholar. Set `false` for offline runs.
+- `SURGEN_METADATA_TIMEOUT` (default 6 seconds per request).

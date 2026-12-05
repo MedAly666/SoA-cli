@@ -42,8 +42,9 @@ State schema: `src/graph/state.py`
 ## Practical Internals
 
 - Reader/extractor/critic run in parallel using `ThreadPoolExecutor` with `MAX_WORKERS`.
-- Writer stores markdown to `output/survey.md` (the single final deliverable).
+- Writer and repair write their drafts to `logs/debug/draft.md`. `output/survey.md` is written only by `_write_final_survey`, after verification and deterministic output QA, so a crashed or unverified stage never clobbers a delivered survey.
 - `table_generator` runs after synthesis and passes comparison tables to the writer.
 - `reviewer` simulates academic peer review after rubric scoring; feedback is fed into the repair loop.
-- `figures_generator` generates Mermaid diagrams and embeds them into the final markdown draft.
+- `figures_generator` generates Mermaid diagrams and embeds them into the final markdown draft, then calls the delivery gate.
+- Delivery is fail-closed: verified runs write `output/survey.md`; unverified runs add an `UNVERIFIED` banner and keep the prior file as `output/survey.previous.md`; `--strict` writes only `output/survey.unverified.md` and exits 2.
 - Timing metrics and intermediate stage payloads are accumulated in state and persisted to PostgreSQL.

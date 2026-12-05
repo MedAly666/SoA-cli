@@ -41,6 +41,10 @@ Output schema (strict JSON object)
 {
   "paper_id": "string",
   "title": "string",
+  "authors": ["string"],
+  "year": 2023,
+  "venue": "string",
+  "doi": "string or null",
   "abstract": "string",
   "key_findings": ["string"],
   "datasets": ["string"],
